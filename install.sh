@@ -4,7 +4,11 @@ set -euo pipefail
 REPO_URL="https://github.com/lysanderlyu/hermes-menubar.git"
 APP_NAME="HermesBar"
 SRC_DIR="$HOME/.cache/hermes-menubar-src"
-APP_DIR="$HOME/Applications/$APP_NAME.app"
+if [ -w /Applications ]; then
+  APP_DIR="/Applications/$APP_NAME.app"
+else
+  APP_DIR="$HOME/Applications/$APP_NAME.app"
+fi
 NO_OPEN=0
 
 for arg in "$@"; do

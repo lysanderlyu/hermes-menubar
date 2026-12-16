@@ -30,7 +30,7 @@ Or one command without cloning first:
 curl -fsSL https://raw.githubusercontent.com/lysanderlyu/hermes-menubar/main/install.sh | bash
 ```
 
-The app is installed to `~/Applications/HermesBar.app` and launched. Re-run `./install.sh` to update.
+The app is installed to `/Applications/HermesBar.app` when that folder is writable, otherwise `~/Applications/HermesBar.app`, and launched. Re-run `./install.sh` to update.
 
 ## Usage
 
@@ -46,11 +46,11 @@ The app is installed to `~/Applications/HermesBar.app` and launched. Re-run `./i
 
 - Each message runs `hermes chat --format stream-json --source cli` and resumes the stored session ID.
 - Non-interactive Hermes sessions may not have a TTY for approval prompts; avoid prompt-requiring dangerous commands or use Hermes normally for those.
-- To start HermesBar at login, add `~/Applications/HermesBar.app` in System Settings → General → Login Items (or create a LaunchAgent).
+- To start HermesBar at login, add `/Applications/HermesBar.app` in System Settings → General → Login Items (or create a LaunchAgent).
 - The shortcut is currently fixed in `main.swift` (`registerHotKey`).
 
 ## Uninstall
 
 ```bash
-rm -rf ~/Applications/HermesBar.app
+rm -rf /Applications/HermesBar.app
 ```
