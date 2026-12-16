@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var sendButton: NSButton!
     private var attachButton: NSButton!
     private var newSessionButton: NSButton!
+    private var clearButton: NSButton!
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
@@ -242,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
+        clearButton = NSButton(title: "Clear", target: self, action: #selector(clearTranscript))
+        clearButton.bezelStyle = .rounded
+        clearButton.controlSize = .small
+        clearButton.toolTip = "Clear the conversation view (keeps the current session)"
         newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
@@ -255,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         fontUpButton.controlSize = .small
         fontUpButton.toolTip = "Larger text"
 
-        let headerStack = NSStackView(views: [headerLabel, statusLabel, spinner, NSView(), fontDownButton, fontUpButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, spinner, NSView(), fontDownButton, fontUpButton, clearButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -394,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.font = regular
         attachmentLabel.font = regular
         inputField.font = regular
+        clearButton.font = regular
         newSessionButton.font = regular
         fontDownButton.font = regular
         fontUpButton.font = regular
@@ -731,6 +737,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     // MARK: - Actions
+
+    @objc private func clearTranscript() {
+        guard !isRunning else { return }
+        conversation.removeAll()
+        activeAssistantIndex = nil
+        assistantText = ""
+        statusLabel.stringValue = "Cleared"
+        renderTranscript()
+        saveState()
+        panel.makeFirstResponder(inputField)
+    }
 
     @objc private func newSession() {
         sessionID = nil
@@ -1212,6 +1229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sendButton.isEnabled = true
         inputField.isEnabled = true
         attachButton.isEnabled = true
+        clearButton.isEnabled = !running
         newSessionButton.isEnabled = !running
         if running {
             spinner.isHidden = false
