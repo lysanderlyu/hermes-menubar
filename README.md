@@ -8,7 +8,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Restores the active input method when the panel opens.
 - Current conversation and session ID persist across app restarts; `New chat` clears the saved session.
 - Custom app icon (`AppIcon.icns`).
-- Adjustable UI font size with `A-` / `A+` in the header (persisted); header, buttons, status, transcript, slash list, and context menu all follow it.
+- Adjustable UI font size with `Cmd+=` / `Cmd+-` (persisted); header, buttons, status, transcript, slash list, and context menu all follow it.
 - Slash-command completion: type `/` to see all CLI commands; filter by typing; use ↑/↓ and Enter/Tab or click to complete.
 - User messages are right-aligned; Hermes replies are left-aligned with Markdown rendering.
 - Global hotkey `Ctrl+Option+Space` from any app; `Esc` hides the panel.
@@ -65,6 +65,7 @@ The app is installed to `/Applications/HermesBar.app` when that folder is writab
 | Show / hide panel | `Ctrl+Option+Space` |
 | Hide panel | `Esc` |
 | Send | `Enter` |
+| Font size | `Cmd+=` / `Cmd+-` |
 | New session | `Option+T` / `Cmd+T` (or `New chat` button) |
 | Attach files | Paperclip button |
 

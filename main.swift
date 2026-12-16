@@ -533,8 +533,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
     private var panelReady = false
-    private var fontDownButton: NSButton!
-    private var fontUpButton: NSButton!
     private var inputHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
@@ -778,7 +776,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .foregroundColor: idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
             ])
             button.tag = idx
-            button.toolTip = item.customTitle == nil ? "Chat \(idx + 1) — Ctrl+\(idx + 1)" : "Custom tab — Ctrl+\(idx + 1)"
+            button.toolTip = item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab"
             button.translatesAutoresizingMaskIntoConstraints = false
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
@@ -793,7 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .font: NSFont.systemFont(ofSize: 14, weight: .medium),
                 .foregroundColor: NSColor.secondaryLabelColor
             ])
-            plus.toolTip = "New chat (Cmd+N)"
+            plus.toolTip = "New chat"
             plus.translatesAutoresizingMaskIntoConstraints = false
             plus.heightAnchor.constraint(equalToConstant: 24).isActive = true
             plus.widthAnchor.constraint(equalToConstant: 26).isActive = true
@@ -1000,7 +998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.toolTip = "Hermes Bar (⌃⌥Space)"
+            button.toolTip = "Hermes Bar"
             button.imagePosition = .imageLeft
             button.imageHugsTitle = true
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
@@ -1039,7 +1037,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         case .done: button.toolTip = "Hermes finished replying"
         case .stopped: button.toolTip = "Hermes reply was interrupted"
         case .failed: button.toolTip = "Hermes failed to reply"
-        case .idle: button.toolTip = "Hermes Bar (⌃⌥Space)"
+        case .idle: button.toolTip = "Hermes Bar"
         }
     }
 
@@ -1087,7 +1085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         headerLabel.textColor = .labelColor
 
-        statusLabel = NSTextField(labelWithString: "⌃⌥Space to open · Esc to hide")
+        statusLabel = NSTextField(labelWithString: "Ready")
         statusLabel.font = NSFont.systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
@@ -1106,20 +1104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         clearButton.controlSize = .small
         clearButton.toolTip = "Clear the conversation view (keeps the current session)"
         newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
-        newSessionButton.toolTip = "New chat (⌥T)"
+        newSessionButton.toolTip = "New chat"
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
 
-        fontDownButton = NSButton(title: "A-", target: self, action: #selector(decreaseFont))
-        fontDownButton.bezelStyle = .rounded
-        fontDownButton.controlSize = .small
-        fontDownButton.toolTip = "Smaller text"
-        fontUpButton = NSButton(title: "A+", target: self, action: #selector(increaseFont))
-        fontUpButton.bezelStyle = .rounded
-        fontUpButton.controlSize = .small
-        fontUpButton.toolTip = "Larger text"
-
-        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), fontDownButton, fontUpButton, clearButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), clearButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -1289,8 +1278,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputField.font = regular
         clearButton.font = regular
         newSessionButton.font = regular
-        fontDownButton.font = regular
-        fontUpButton.font = regular
         sendButton.font = regular
         if let table = suggestionsTable {
             table.rowHeight = max(36, fontSize * 2.2)
@@ -1381,6 +1368,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 if key == "c", event.modifierFlags.contains(.shift) {
                     self?.copyLastReply()
+                    return nil
+                }
+                if key == "=" || key == "+" {
+                    self?.increaseFont()
+                    return nil
+                }
+                if key == "-" {
+                    self?.decreaseFont()
                     return nil
                 }
             }
@@ -2896,7 +2891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         let idle = Int(Date().timeIntervalSince(lastProcessActivity))
         if idle >= 120 {
-            statusLabel.stringValue = "No output for \(idle / 60)m · Ctrl+C to cancel"
+            statusLabel.stringValue = "No output for \(idle / 60)m"
         }
     }
 
@@ -3210,7 +3205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let maxBubbleWidth = max(180, min(usableWidth - 12, usableWidth * 0.78))
         let edge: CGFloat = 6
         if conversation.isEmpty {
-            out.append(NSAttributedString(string: "Press ⌃⌥Space to open. Type a message and press Enter.", attributes: [
+            out.append(NSAttributedString(string: "Type a message to start.", attributes: [
                 .font: bodyFont,
                 .foregroundColor: NSColor.secondaryLabelColor
             ]))
