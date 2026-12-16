@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
+    private var panelReady = false
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
 
@@ -106,6 +107,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private var customIconURL: URL { appSupportDirectory.appendingPathComponent("icon.png") }
     private var stateURL: URL { appSupportDirectory.appendingPathComponent("state.json") }
+
+    private func savePanelFrame() {
+        guard panelReady, let panel = panel else { return }
+        UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: "HermesBarPanelFrame")
+    }
+
+    private func savedPanelFrame() -> NSRect? {
+        guard let text = UserDefaults.standard.string(forKey: "HermesBarPanelFrame") else { return nil }
+        let frame = NSRectFromString(text)
+        guard frame.width >= 360, frame.height >= 240 else { return nil }
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) else { return nil }
+        return frame
+    }
 
     private func loadState() {
         guard let data = try? Data(contentsOf: stateURL),
@@ -332,7 +346,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         suggestionHeight.isActive = true
 
         applyFonts()
-        positionPanel()
+        if let frame = savedPanelFrame() {
+            panel.setFrame(frame, display: false)
+        } else {
+            positionPanel()
+        }
+        panelReady = true
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        savePanelFrame()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        savePanelFrame()
     }
 
     private func applyFonts() {
@@ -534,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func applicationWillTerminate(_ notification: Notification) {
         saveState()
+        savePanelFrame()
     }
 
     // MARK: - Slash commands
