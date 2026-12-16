@@ -1013,33 +1013,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateUnreadBadge() {
         guard let button = statusItem.button else { return }
-        var runningParts: [String] = []
-        var doneParts: [String] = []
+        var runningCount = 0
+        var doneCount = 0
+        var stoppedCount = 0
+        var errorCount = 0
+        var activeQueued = 0
         for (idx, item) in sessions.enumerated() {
-            let isActive = idx == currentIndex
-            let prefix = isActive ? "" : "\(idx + 1) "
             if item.isRunning {
-                var part = prefix + "Running"
-                if isActive && !item.queuedRequests.isEmpty { part += " +\(item.queuedRequests.count)" }
-                runningParts.append(part)
-            } else if item.unreadDone || isActive {
-                let token: String
+                runningCount += 1
+                if idx == currentIndex { activeQueued = item.queuedRequests.count }
+            } else if item.unreadDone {
                 switch item.runState {
-                case .done: token = "Done"
-                case .stopped: token = "Stopped"
-                case .failed: token = "Error"
-                default: token = ""
+                case .done: doneCount += 1
+                case .stopped: stoppedCount += 1
+                case .failed: errorCount += 1
+                default: break
                 }
-                if !token.isEmpty { doneParts.append(prefix + token) }
             }
         }
-        var title = (runningParts + doneParts).joined(separator: " · ")
+        var parts: [String] = []
+        if runningCount == 1 {
+            parts.append(activeQueued > 0 ? "Running +\(activeQueued)" : "Running")
+        } else if runningCount > 1 {
+            parts.append("Running \(runningCount)")
+        }
+        if doneCount > 0 { parts.append(doneCount > 1 ? "Done \(doneCount)" : "Done") }
+        if stoppedCount > 0 { parts.append(stoppedCount > 1 ? "Stopped \(stoppedCount)" : "Stopped") }
+        if errorCount > 0 { parts.append(errorCount > 1 ? "Error \(errorCount)" : "Error") }
+        var title = parts.joined(separator: " · ")
         if title.isEmpty && unreadCount > 0 {
             title = unreadCount > 99 ? "99+" : "\(unreadCount)"
         }
         button.title = title
-        let tipParts = runningParts + doneParts
-        button.toolTip = tipParts.isEmpty ? "Hermes Bar" : "Hermes: " + tipParts.joined(separator: ", ")
+        button.toolTip = parts.isEmpty ? "Hermes Bar" : "Hermes: " + parts.joined(separator: ", ")
     }
 
     private func buildPanel() {
@@ -1586,7 +1592,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if unreadCount != 0 {
             unreadCount = 0
         }
-        session.unreadDone = false
+        for item in sessions {
+            item.unreadDone = false
+        }
         if runState != .running {
             runState = .idle
         }
@@ -2664,9 +2672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             runState = status
             notifyReplyIfNeeded(force: suppressUI)
         }
-        if suppressUI || !panel.isVisible || !NSApp.isActive {
-            session.unreadDone = true
-        }
+        session.unreadDone = true
         activeAssistantIndex = nil
         activeRequest = nil
         interruptedRequest = false
@@ -2890,9 +2896,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.runState = .done
                 }
 
-                if self.suppressUI || !self.panel.isVisible || !NSApp.isActive {
-                    self.session.unreadDone = true
-                }
+                self.session.unreadDone = true
                 self.process = nil
                 self.activeAssistantIndex = nil
                 self.activeRequest = nil
