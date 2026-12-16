@@ -145,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.image?.isTemplate = false
             return
         }
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
         if let symbol = NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill", accessibilityDescription: "Hermes")?.withSymbolConfiguration(config) {
             symbol.isTemplate = true
             button.image = symbol
