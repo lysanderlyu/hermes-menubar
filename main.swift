@@ -24,20 +24,33 @@ struct PersistedPending: Codable {
     let attachmentPaths: [String]?
 }
 
+struct PersistedSession: Codable {
+    let sessionID: String?
+    let conversation: [[String]]
+    let draft: String?
+    let queued: [PersistedPending]?
+    let attachmentMap: [String: [String]]?
+}
+
 struct PersistedState: Codable {
     let sessionID: String?
     let conversation: [[String]]
     let draft: String?
     let queued: [PersistedPending]?
     let attachmentMap: [String: [String]]?
+    let sessions: [PersistedSession]?
+    let currentSessionIndex: Int?
 
     init(sessionID: String?, conversation: [[String]], draft: String? = nil,
-         queued: [PersistedPending]? = nil, attachmentMap: [String: [String]]? = nil) {
+         queued: [PersistedPending]? = nil, attachmentMap: [String: [String]]? = nil,
+         sessions: [PersistedSession]? = nil, currentSessionIndex: Int? = nil) {
         self.sessionID = sessionID
         self.conversation = conversation
         self.draft = draft
         self.queued = queued
         self.attachmentMap = attachmentMap
+        self.sessions = sessions
+        self.currentSessionIndex = currentSessionIndex
     }
 }
 
@@ -171,6 +184,33 @@ final class ClickableTextView: NSTextView {
     }
 }
 
+final class SessionStore {
+    var conversation: [(String, String)] = []
+    var sessionID: String?
+    var queuedRequests: [PendingRequest] = []
+    var activeRequest: PendingRequest?
+    var activeAssistantIndex: Int?
+    var assistantText = ""
+    var visibleAssistantText = ""
+    var runState: RunState = .idle
+    var isRunning = false
+    var interruptedRequest = false
+    var messageAttachments: [Int: [String]] = [:]
+    var revealTimer: Timer?
+    var revealIndex: Int?
+    var activeRunID: String?
+    var gatewaySession: URLSession?
+    var gatewaySSEDelegate: GatewaySSEDelegate?
+    var gatewayRunFinished = false
+    var pendingApprovals: [[String: Any]] = []
+    var lastProcessActivity = Date()
+    var process: Process?
+    var stdoutBuffer = ""
+    var stderrText = ""
+    var draft = ""
+    var pendingAttachments: [URL] = []
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -189,46 +229,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
 
-    private var process: Process?
-    private var stdoutBuffer = ""
-    private var stderrText = ""
-    private var assistantText = ""
-    private var conversation: [(String, String)] = []
-    private var sessionID: String?
+    private var sessions: [SessionStore] = [SessionStore()]
+    private var currentIndex = 0
+    private var session: SessionStore { sessions[currentIndex] }
+    private var suppressUI = false
+
+    private var process: Process? { get { session.process } set { session.process = newValue } }
+    private var stdoutBuffer: String { get { session.stdoutBuffer } set { session.stdoutBuffer = newValue } }
+    private var stderrText: String { get { session.stderrText } set { session.stderrText = newValue } }
+    private var assistantText: String { get { session.assistantText } set { session.assistantText = newValue } }
+    private var conversation: [(String, String)] { get { session.conversation } set { session.conversation = newValue } }
+    private var sessionID: String? { get { session.sessionID } set { session.sessionID = newValue } }
+    private var isRunning: Bool { get { session.isRunning } set { session.isRunning = newValue } }
+    private var runState: RunState { get { session.runState } set { session.runState = newValue } }
+    private var queuedRequests: [PendingRequest] { get { session.queuedRequests } set { session.queuedRequests = newValue } }
+    private var activeRequest: PendingRequest? { get { session.activeRequest } set { session.activeRequest = newValue } }
+    private var activeAssistantIndex: Int? { get { session.activeAssistantIndex } set { session.activeAssistantIndex = newValue } }
+    private var interruptedRequest: Bool { get { session.interruptedRequest } set { session.interruptedRequest = newValue } }
+    private var visibleAssistantText: String { get { session.visibleAssistantText } set { session.visibleAssistantText = newValue } }
+    private var revealTimer: Timer? { get { session.revealTimer } set { session.revealTimer = newValue } }
+    private var revealIndex: Int? { get { session.revealIndex } set { session.revealIndex = newValue } }
+    private var activeRunID: String? { get { session.activeRunID } set { session.activeRunID = newValue } }
+    private var gatewaySession: URLSession? { get { session.gatewaySession } set { session.gatewaySession = newValue } }
+    private var gatewaySSEDelegate: GatewaySSEDelegate? { get { session.gatewaySSEDelegate } set { session.gatewaySSEDelegate = newValue } }
+    private var gatewayRunFinished: Bool { get { session.gatewayRunFinished } set { session.gatewayRunFinished = newValue } }
+    private var pendingApprovals: [[String: Any]] { get { session.pendingApprovals } set { session.pendingApprovals = newValue } }
+    private var lastProcessActivity: Date { get { session.lastProcessActivity } set { session.lastProcessActivity = newValue } }
+    private var messageAttachments: [Int: [String]] { get { session.messageAttachments } set { session.messageAttachments = newValue } }
+
     private var attachments: [URL] = []
-    private var isRunning = false
     private var previousApp: NSRunningApplication?
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
-    private var runState: RunState = .idle
     private var panelReady = false
-    private var queuedRequests: [PendingRequest] = []
-    private var activeRequest: PendingRequest?
-    private var activeAssistantIndex: Int?
-    private var interruptedRequest = false
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
     private var inputHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
-    private var visibleAssistantText = ""
-    private var revealTimer: Timer?
-    private var revealIndex: Int?
     private var watchdogTimer: Timer?
-    private var lastProcessActivity = Date()
     private var autoApproveCommands = false
     private var useGatewayMode = true
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
     private var gatewayAPIKey = ""
-    private var activeRunID: String?
-    private var gatewaySession: URLSession?
-    private var gatewaySSEDelegate: GatewaySSEDelegate?
-    private var gatewayRunFinished = false
-    private var pendingApprovals: [[String: Any]] = []
     private var activeApprovalAlert: NSAlert?
     private var closingApproval = false
-    private var messageAttachments: [Int: [String]] = [:]
     private var localImageCache: [String: NSImage] = [:]
     private var remoteImageCache: [String: NSImage] = [:]
     private var remoteImageLoading: Set<String> = []
@@ -286,13 +332,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadState()
         buildStatusItem()
         buildPanel()
-        if !pendingDraft.isEmpty {
-            inputField.stringValue = pendingDraft
-            updateInputHeight()
-        }
-        if !queuedRequests.isEmpty {
+        inputField.stringValue = session.draft
+        updateInputHeight()
+        attachments = session.pendingAttachments
+        updateAttachmentLabel()
+        updateSessionHeader()
+        let resumeItems = sessions.filter { !$0.queuedRequests.isEmpty }
+        if !resumeItems.isEmpty {
             DispatchQueue.main.async { [weak self] in
-                self?.resumeRestoredQueue()
+                guard let self else { return }
+                for item in resumeItems {
+                    self.withSession(item) {
+                        self.resumeRestoredQueue()
+                    }
+                }
             }
         }
         registerHotKey()
@@ -343,43 +396,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func loadState() {
         guard let data = try? Data(contentsOf: stateURL),
               let state = try? JSONDecoder().decode(PersistedState.self, from: data) else { return }
-        sessionID = state.sessionID
-        conversation = state.conversation.compactMap { pair in
-            guard pair.count == 2 else { return nil }
-            return (pair[0], pair[1])
+        if let stored = state.sessions, !stored.isEmpty {
+            sessions = stored.map { ps in
+                let item = SessionStore()
+                item.sessionID = ps.sessionID
+                item.conversation = ps.conversation.compactMap { pair in
+                    guard pair.count == 2 else { return nil }
+                    return (pair[0], pair[1])
+                }
+                item.draft = ps.draft ?? ""
+                item.queuedRequests = (ps.queued ?? []).map {
+                    PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
+                                   attachmentPaths: $0.attachmentPaths ?? [])
+                }
+                for (key, value) in ps.attachmentMap ?? [:] {
+                    if let idx = Int(key) { item.messageAttachments[idx] = value }
+                }
+                return item
+            }
+            currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
+        } else {
+            let item = SessionStore()
+            item.sessionID = state.sessionID
+            item.conversation = state.conversation.compactMap { pair in
+                guard pair.count == 2 else { return nil }
+                return (pair[0], pair[1])
+            }
+            item.draft = state.draft ?? ""
+            item.queuedRequests = (state.queued ?? []).map {
+                PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
+                               attachmentPaths: $0.attachmentPaths ?? [])
+            }
+            for (key, value) in state.attachmentMap ?? [:] {
+                if let idx = Int(key) { item.messageAttachments[idx] = value }
+            }
+            sessions = [item]
+            currentIndex = 0
         }
-        if let last = conversation.last, last.0 == "assistant",
+        for item in sessions {
+            finalizeLoadedSession(item)
+        }
+        for item in sessions {
+            if let sid = item.sessionID {
+                cleanupStaleSession(sid)
+            }
+        }
+    }
+
+    private func withSession(_ target: SessionStore, _ body: () -> Void) {
+        guard let idx = sessions.firstIndex(where: { $0 === target }) else { return }
+        let previousIndex = currentIndex
+        let previousSuppress = suppressUI
+        let isBackground = target !== sessions[previousIndex]
+        currentIndex = idx
+        if isBackground { suppressUI = true }
+        body()
+        currentIndex = previousIndex
+        suppressUI = previousSuppress
+    }
+
+    private func updateSessionHeader() {
+        guard !suppressUI, headerLabel != nil else { return }
+        headerLabel.stringValue = sessions.count > 1
+            ? "Hermes  \(currentIndex + 1)/\(sessions.count)"
+            : "Hermes"
+    }
+
+    private func finalizeLoadedSession(_ item: SessionStore) {
+        if let last = item.conversation.last, last.0 == "assistant",
            last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            conversation.removeLast()
+            item.conversation.removeLast()
         }
-        pendingDraft = state.draft ?? ""
-        messageAttachments = [:]
-        for (key, value) in state.attachmentMap ?? [:] {
-            if let idx = Int(key) { messageAttachments[idx] = value }
-        }
-        queuedRequests = (state.queued ?? []).map {
-            PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
-                           attachmentPaths: $0.attachmentPaths ?? [])
-        }
-        if !queuedRequests.isEmpty {
+        if !item.queuedRequests.isEmpty {
             var removed = 0
-            while removed < queuedRequests.count, let last = conversation.last, last.0 == "user" {
-                let expected = queuedRequests[queuedRequests.count - 1 - removed].userVisible
+            while removed < item.queuedRequests.count, let last = item.conversation.last, last.0 == "user" {
+                let expected = item.queuedRequests[item.queuedRequests.count - 1 - removed].userVisible
                 if last.1 == expected {
-                    conversation.removeLast()
+                    item.conversation.removeLast()
                     removed += 1
                 } else {
                     break
                 }
             }
-            if let last = conversation.last, last.0 == "assistant",
+            if let last = item.conversation.last, last.0 == "assistant",
                last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                conversation[conversation.count - 1] = ("assistant", "(interrupted)")
+                item.conversation[item.conversation.count - 1] = ("assistant", "(interrupted)")
             }
         }
-        messageAttachments = messageAttachments.filter { $0.key >= 0 && $0.key < conversation.count }
-        if let sid = sessionID {
-            cleanupStaleSession(sid)
+        item.messageAttachments = item.messageAttachments.filter {
+            $0.key >= 0 && $0.key < item.conversation.count
         }
     }
 
@@ -449,14 +554,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func saveState() {
-        let pending = queuedRequests.map {
+        if !suppressUI, let field = inputField {
+            session.draft = field.stringValue
+            session.pendingAttachments = attachments
+        }
+        let storedSessions = sessions.map { item -> PersistedSession in
+            let pending = item.queuedRequests.map {
+                PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
+                                 attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
+            }
+            let map = Dictionary(uniqueKeysWithValues: item.messageAttachments.map { (String($0.key), $0.value) })
+            return PersistedSession(sessionID: item.sessionID,
+                                    conversation: item.conversation.map { [$0.0, $0.1] },
+                                    draft: item.draft,
+                                    queued: pending.isEmpty ? nil : pending,
+                                    attachmentMap: map.isEmpty ? nil : map)
+        }
+        let current = session
+        let pending = current.queuedRequests.map {
             PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
                              attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
         }
-        let attachmentMap = Dictionary(uniqueKeysWithValues: messageAttachments.map { (String($0.key), $0.value) })
-        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] },
-                                   draft: inputField?.stringValue ?? "", queued: pending,
-                                   attachmentMap: attachmentMap.isEmpty ? nil : attachmentMap)
+        let map = Dictionary(uniqueKeysWithValues: current.messageAttachments.map { (String($0.key), $0.value) })
+        let state = PersistedState(sessionID: current.sessionID,
+                                   conversation: current.conversation.map { [$0.0, $0.1] },
+                                   draft: current.draft,
+                                   queued: pending.isEmpty ? nil : pending,
+                                   attachmentMap: map.isEmpty ? nil : map,
+                                   sessions: storedSessions,
+                                   currentSessionIndex: currentIndex)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: .atomic)
     }
@@ -784,6 +910,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     }
                     return nil
                 }
+            }
+            if event.modifierFlags.contains(.control),
+               let key = event.charactersIgnoringModifiers,
+               let number = Int(key), number >= 1, number <= 9,
+               let self, number - 1 < self.sessions.count {
+                self.switchToSession(number - 1)
+                return nil
             }
             if event.modifierFlags.contains(.control),
                event.charactersIgnoringModifiers?.lowercased() == "c",
@@ -1280,30 +1413,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.makeFirstResponder(inputField)
     }
 
+    private func syncActiveUIState() {
+        if let field = inputField {
+            session.draft = field.stringValue
+        }
+        session.pendingAttachments = attachments
+    }
+
     @objc private func newSession() {
-        sessionID = nil
-        conversation.removeAll()
-        messageAttachments.removeAll()
-        messageRenderCache.removeAll()
-        stopRevealTimer()
-        revealIndex = nil
-        visibleAssistantText = ""
-        assistantText = ""
-        runState = .idle
-        updateUnreadBadge()
-        queuedRequests.removeAll()
-        activeRequest = nil
-        activeAssistantIndex = nil
-        interruptedRequest = false
+        guard !isRunning else { return }
+        syncActiveUIState()
+        if !conversation.isEmpty || !queuedRequests.isEmpty {
+            if sessions.count >= 9 {
+                statusLabel.stringValue = "Maximum 9 chats"
+                return
+            }
+            finishReveal()
+            stopWatchdog()
+            sessions.append(SessionStore())
+            currentIndex = sessions.count - 1
+            messageRenderCache.removeAll()
+        } else {
+            sessionID = nil
+            conversation.removeAll()
+            messageAttachments.removeAll()
+            messageRenderCache.removeAll()
+            stopRevealTimer()
+            revealIndex = nil
+            visibleAssistantText = ""
+            assistantText = ""
+            runState = .idle
+            queuedRequests.removeAll()
+            activeRequest = nil
+            activeAssistantIndex = nil
+            interruptedRequest = false
+        }
         attachments.removeAll()
         updateAttachmentLabel()
-        statusLabel.stringValue = "New chat"
-        renderTranscript()
         inputField.stringValue = ""
         updateInputHeight()
         hideSuggestions()
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        clearButton.isEnabled = true
+        newSessionButton.isEnabled = true
+        statusLabel.stringValue = "New chat"
+        updateSessionHeader()
+        renderTranscript()
+        updateUnreadBadge()
         saveState()
         panel.makeFirstResponder(inputField)
+    }
+
+    private func switchToSession(_ index: Int) {
+        guard index >= 0, index < sessions.count, index != currentIndex else { return }
+        syncActiveUIState()
+        if revealTimer != nil { finishReveal() }
+        stopWatchdog()
+        currentIndex = index
+        messageRenderCache.removeAll()
+        hideSuggestions()
+        inputField.stringValue = session.draft
+        updateInputHeight()
+        attachments = session.pendingAttachments
+        updateAttachmentLabel()
+        updateSessionHeader()
+        clearButton.isEnabled = !isRunning
+        newSessionButton.isEnabled = !isRunning
+        if isRunning {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            statusLabel.stringValue = queuedRequests.isEmpty ? "Replying…" : "Queued (\(queuedRequests.count))"
+            startWatchdog()
+        } else {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            switch session.runState {
+            case .done: statusLabel.stringValue = "Done"
+            case .failed: statusLabel.stringValue = "Error"
+            case .stopped: statusLabel.stringValue = "Interrupted"
+            default: statusLabel.stringValue = "Ready"
+            }
+        }
+        renderTranscript()
+        updateUnreadBadge()
+        if panel.isVisible, panel.isKeyWindow, inputField.currentEditor() == nil {
+            panel.makeFirstResponder(inputField)
+        }
+        saveState()
     }
 
     @objc private func chooseAttachments() {
@@ -1457,7 +1654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         setRunning(true)
         runState = .running
         updateUnreadBadge()
-        statusLabel.stringValue = ""
+        if !suppressUI { statusLabel.stringValue = "" }
 
         if useGatewayMode {
             startGatewayRun(request)
@@ -1571,6 +1768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func startGatewayRun(_ request: PendingRequest) {
+        let targetSession = session
         guard loadGatewayConfig() else {
             failGatewayRun("API_SERVER_KEY is missing in ~/.hermes/.env")
             return
@@ -1589,8 +1787,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         gatewayRunFinished = false
-        gatewayRequest(path: "/v1/runs", method: "POST", body: body) { [weak self] result in
-            guard let self else { return }
+        gatewayRequest(path: "/v1/runs", method: "POST", body: body) { [weak self, weak targetSession] result in
+            guard let self, let targetSession else { return }
+            self.withSession(targetSession) {
             switch result {
             case .success(let obj):
                 guard let runID = obj["run_id"] as? String, !runID.isEmpty else {
@@ -1615,13 +1814,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if !self.interruptedRequest,
                    ns.domain == NSURLErrorDomain,
                    ns.code == NSURLErrorCannotConnectToHost || ns.code == NSURLErrorCannotFindHost {
-                    self.statusLabel.stringValue = "Gateway unavailable, using CLI…"
-                    let savedSession = self.sessionID
-                    if savedSession == newSessionID { self.sessionID = nil }
+                    if !self.suppressUI { self.statusLabel.stringValue = "Gateway unavailable, using CLI…" }
+                    if let sid = self.sessionID, sid.hasPrefix("hermesbar-") { self.sessionID = nil }
                     self.startCLIRequest(request)
                     return
                 }
                 self.failGatewayRun(error.localizedDescription)
+            }
             }
         }
     }
@@ -1638,12 +1837,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 3600
         config.timeoutIntervalForResource = 0
+        let targetSession = session
         let delegate = GatewaySSEDelegate()
-        delegate.onEvent = { [weak self] event in
-            DispatchQueue.main.async { self?.handleGatewayEvent(event) }
+        delegate.onEvent = { [weak self, weak targetSession] event in
+            DispatchQueue.main.async {
+                guard let self, let targetSession else { return }
+                self.withSession(targetSession) { self.handleGatewayEvent(event) }
+            }
         }
-        delegate.onComplete = { [weak self] error in
-            DispatchQueue.main.async { self?.handleGatewayStreamEnd(runID: runID, error: error) }
+        delegate.onComplete = { [weak self, weak targetSession] error in
+            DispatchQueue.main.async {
+                guard let self, let targetSession else { return }
+                self.withSession(targetSession) { self.handleGatewayStreamEnd(runID: runID, error: error) }
+            }
         }
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         gatewaySession = session
@@ -1654,8 +1860,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func handleGatewayStreamEnd(runID: String, error: Error?) {
         guard isRunning, activeRunID == runID, !gatewayRunFinished else { return }
         if let ns = error as NSError?, ns.code == NSURLErrorCancelled { return }
-        gatewayRequest(path: "/v1/runs/\(runID)") { [weak self] result in
-            guard let self, self.isRunning, self.activeRunID == runID, !self.gatewayRunFinished else { return }
+        let targetSession = session
+        gatewayRequest(path: "/v1/runs/\(runID)") { [weak self, weak targetSession] result in
+            guard let self, let targetSession else { return }
+            self.withSession(targetSession) {
+            guard self.isRunning, self.activeRunID == runID, !self.gatewayRunFinished else { return }
             switch result {
             case .success(let obj):
                 if let output = obj["output"] as? String, !output.isEmpty {
@@ -1678,6 +1887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             case .failure(let err):
                 self.failGatewayRun("Event stream ended: \(err.localizedDescription)")
             }
+            }
         }
     }
 
@@ -1692,15 +1902,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 updateAssistantMessage()
             }
         case "tool.started":
-            if let tool = event["tool"] as? String {
+            if let tool = event["tool"] as? String, !suppressUI {
                 statusLabel.stringValue = "Tool: \(tool)"
             }
         case "tool.completed":
-            statusLabel.stringValue = "Replying…"
+            if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "approval.request":
             presentApproval(event)
         case "approval.responded":
-            statusLabel.stringValue = "Replying…"
+            if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "run.completed":
             if let output = event["output"] as? String, !output.isEmpty {
                 assistantText = output
@@ -1720,8 +1930,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func finishGatewayRun(status: RunState, message: String) {
         guard isRunning, !gatewayRunFinished else { return }
         gatewayRunFinished = true
-        stopWatchdog()
-        closeActiveApproval()
+        if !suppressUI { stopWatchdog() }
+        if !suppressUI { closeActiveApproval() }
         gatewaySession?.invalidateAndCancel()
         gatewaySession = nil
         gatewaySSEDelegate = nil
@@ -1731,19 +1941,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 conversation[idx] = ("assistant", "(interrupted)")
             }
-            statusLabel.stringValue = "Interrupted"
+            if !suppressUI { statusLabel.stringValue = "Interrupted" }
             runState = .stopped
         } else if status == .failed {
             if let idx = activeAssistantIndex, idx < conversation.count,
                assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 conversation[idx] = ("assistant", "(error) \(message)")
             }
-            statusLabel.stringValue = message
+            if !suppressUI { statusLabel.stringValue = message }
             runState = .failed
         } else {
-            statusLabel.stringValue = message
+            if !suppressUI { statusLabel.stringValue = message }
             runState = status
-            notifyReplyIfNeeded()
+            notifyReplyIfNeeded(force: suppressUI)
         }
         activeAssistantIndex = nil
         activeRequest = nil
@@ -1783,8 +1993,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let choices = (event["choices"] as? [String]) ?? ["once", "deny"]
         let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
         let generation = event["execution_generation"]
+        let approvalSession = session
         let alert = NSAlert()
-        alert.messageText = "Approval Required"
+        alert.messageText = sessions.count > 1
+            ? "Approval Required · Chat \(currentIndex + 1)"
+            : "Approval Required"
         var info = ""
         if !command.isEmpty { info += command }
         if !description.isEmpty {
@@ -1811,7 +2024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let idx = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = (idx >= 0 && idx < choices.count) ? choices[idx] : "deny"
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
-            self.showNextApproval()
+            self.withSession(approvalSession) { self.showNextApproval() }
         }
         if panel.isVisible {
             alert.beginSheetModal(for: panel, completionHandler: completion)
@@ -1862,6 +2075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func launchProcess(_ request: PendingRequest, tmp: URL) {
+        let targetSession = session
         let p = Process()
         p.executableURL = URL(fileURLWithPath: hermesPath)
         var args = ["chat", "--query-file", tmp.path, "--format", "stream-json", "--source", "cli"]
@@ -1900,8 +2114,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async {
-                self?.lastProcessActivity = Date()
-                self?.consumeStdout(text)
+                guard let self else { return }
+                self.withSession(targetSession) {
+                    self.lastProcessActivity = Date()
+                    self.consumeStdout(text)
+                }
             }
         }
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -1912,15 +2129,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async {
-                self?.lastProcessActivity = Date()
-                self?.stderrText += text
+                guard let self else { return }
+                self.withSession(targetSession) {
+                    self.lastProcessActivity = Date()
+                    self.stderrText += text
+                }
             }
         }
 
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.stopWatchdog()
+                self.withSession(targetSession) {
+                if !self.suppressUI { self.stopWatchdog() }
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 if let rest = try? outPipe.fileHandleForReading.readToEnd(), let s = String(data: rest, encoding: .utf8) {
@@ -1940,17 +2161,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     if self.assistantText.isEmpty, let idx = self.activeAssistantIndex, idx < self.conversation.count {
                         self.conversation[idx] = ("assistant", "(interrupted)")
                     }
-                    self.statusLabel.stringValue = "Interrupted"
+                    if !self.suppressUI { self.statusLabel.stringValue = "Interrupted" }
                     self.runState = .stopped
                 } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                     let err = self.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.statusLabel.stringValue = "Failed: \(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
+                    if !self.suppressUI {
+                        self.statusLabel.stringValue = "Failed: \(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
+                    }
                     self.runState = .failed
                 } else if self.assistantText.isEmpty {
-                    self.statusLabel.stringValue = "Done (no text)"
+                    if !self.suppressUI { self.statusLabel.stringValue = "Done (no text)" }
                     self.runState = .done
                 } else {
-                    self.statusLabel.stringValue = "Done"
+                    if !self.suppressUI { self.statusLabel.stringValue = "Done" }
                     self.runState = .done
                 }
 
@@ -1962,6 +2185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.renderTranscript()
                 self.updateUnreadBadge()
                 self.finishOrNext()
+                }
             }
         }
 
@@ -1986,6 +2210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func startWatchdog() {
+        guard !suppressUI else { return }
         stopWatchdog()
         let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.checkWatchdog()
@@ -2085,6 +2310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateAssistantMessage() {
         guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        if suppressUI {
+            conversation[idx] = ("assistant", assistantText)
+            return
+        }
         revealIndex = idx
         if !assistantText.hasPrefix(visibleAssistantText) {
             visibleAssistantText = ""
@@ -2100,7 +2329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func startRevealTimer() {
-        guard revealTimer == nil else { return }
+        guard !suppressUI, revealTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.stepReveal()
         }
@@ -2215,6 +2444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func renderTranscript() {
+        guard !suppressUI else { return }
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let out = NSMutableAttributedString()
@@ -2798,6 +3028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func setRunning(_ running: Bool) {
         isRunning = running
+        if suppressUI { return }
         sendButton.isEnabled = true
         inputField.isEnabled = true
         attachButton.isEnabled = true
@@ -2874,13 +3105,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     // MARK: - Notifications
 
-    private func notifyReplyIfNeeded() {
+    private func notifyReplyIfNeeded(force: Bool = false) {
         guard !interruptedRequest else { return }
         let text = assistantText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if NSApp.isActive && panel.isVisible { return }
+        if !force && NSApp.isActive && panel.isVisible { return }
         let content = UNMutableNotificationContent()
-        content.title = "Hermes"
+        content.title = sessions.count > 1 ? "Hermes · Chat \(currentIndex + 1)" : "Hermes"
         content.body = notificationPreview(text)
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
