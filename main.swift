@@ -21,6 +21,12 @@ struct PersistedState: Codable {
     let conversation: [[String]]
 }
 
+struct PendingRequest {
+    let query: String
+    let userVisible: String
+    let imagePath: String?
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -50,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
     private var panelReady = false
+    private var queuedRequests: [PendingRequest] = []
+    private var activeRequest: PendingRequest?
+    private var activeAssistantIndex: Int?
+    private var interruptedRequest = false
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
 
@@ -409,6 +419,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 return nil
             }
+            if event.modifierFlags.contains(.control),
+               event.charactersIgnoringModifiers?.lowercased() == "c",
+               self?.isRunning == true {
+                self?.interruptCurrentRequest()
+                return nil
+            }
             return event
         }
     }
@@ -710,6 +726,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sessionID = nil
         conversation.removeAll()
         assistantText = ""
+        queuedRequests.removeAll()
+        activeRequest = nil
+        activeAssistantIndex = nil
+        interruptedRequest = false
         attachments.removeAll()
         updateAttachmentLabel()
         statusLabel.stringValue = "New chat"
@@ -745,7 +765,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     @objc private func sendMessage() {
-        guard !isRunning else { return }
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
 
@@ -753,35 +772,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if !attachments.isEmpty {
             query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
+        let imagePath = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic"].contains($0.pathExtension.lowercased()) })?.path
+        let request = PendingRequest(query: query, userVisible: text.isEmpty ? "(attachments)" : text, imagePath: imagePath)
 
-        let userVisible = text.isEmpty ? "(attachments)" : text
-        conversation.append(("user", userVisible))
-        conversation.append(("assistant", ""))
-        assistantText = ""
+        conversation.append(("user", request.userVisible))
         saveState()
         renderTranscript()
         inputField.stringValue = ""
+        attachments.removeAll()
+        updateAttachmentLabel()
         hideSuggestions()
+
+        if isRunning {
+            queuedRequests.append(request)
+            statusLabel.stringValue = "Queued (\(queuedRequests.count))"
+            return
+        }
+        startRequest(request)
+    }
+
+    private func startRequest(_ request: PendingRequest) {
+        activeRequest = request
+        interruptedRequest = false
+        assistantText = ""
+        conversation.append(("assistant", ""))
+        activeAssistantIndex = conversation.count - 1
+        renderTranscript()
         setRunning(true)
+        statusLabel.stringValue = "Thinking…"
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
         do {
-            try query.write(to: tmp, atomically: true, encoding: .utf8)
+            try request.query.write(to: tmp, atomically: true, encoding: .utf8)
         } catch {
-            statusLabel.stringValue = "Failed to write query: \(error.localizedDescription)"
-            setRunning(false)
+            if let idx = activeAssistantIndex, idx < conversation.count {
+                conversation[idx] = ("assistant", "Failed to write query: \(error.localizedDescription)")
+            }
+            activeAssistantIndex = nil
+            activeRequest = nil
+            saveState()
+            renderTranscript()
+            finishOrNext()
             return
         }
+        launchProcess(request, tmp: tmp)
+    }
 
+    private func launchProcess(_ request: PendingRequest, tmp: URL) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: hermesPath)
         var args = ["chat", "--query-file", tmp.path, "--format", "stream-json", "--source", "cli"]
         if let sid = sessionID, !sid.isEmpty {
             args += ["--resume", sid]
         }
-        if let image = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic"].contains($0.pathExtension.lowercased()) }) {
-            args += ["--image", image.path]
+        if let image = request.imagePath {
+            args += ["--image", image]
         }
         p.arguments = args
 
@@ -840,7 +886,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.handleEventLine(line)
                 }
                 try? FileManager.default.removeItem(at: tmp)
-                if proc.terminationStatus != 0 && self.assistantText.isEmpty {
+
+                if self.interruptedRequest {
+                    if self.assistantText.isEmpty, let idx = self.activeAssistantIndex, idx < self.conversation.count {
+                        self.conversation[idx] = ("assistant", "(interrupted)")
+                    }
+                    self.statusLabel.stringValue = "Interrupted"
+                } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                     let err = self.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
                     self.statusLabel.stringValue = "Failed: \(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
                 } else if self.assistantText.isEmpty {
@@ -848,19 +900,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 } else {
                     self.statusLabel.stringValue = "Done"
                 }
-                self.setRunning(false)
+
                 self.process = nil
+                self.activeAssistantIndex = nil
+                self.activeRequest = nil
+                self.interruptedRequest = false
+                self.saveState()
+                self.renderTranscript()
+                self.finishOrNext()
             }
         }
 
         process = p
-        statusLabel.stringValue = "Thinking…"
         do {
             try p.run()
         } catch {
-            statusLabel.stringValue = "Failed to start: \(error.localizedDescription)"
-            setRunning(false)
+            if let idx = activeAssistantIndex, idx < conversation.count {
+                conversation[idx] = ("assistant", "Failed to start: \(error.localizedDescription)")
+            }
+            activeAssistantIndex = nil
+            activeRequest = nil
             process = nil
+            saveState()
+            renderTranscript()
+            finishOrNext()
+        }
+    }
+
+    private func interruptCurrentRequest() {
+        guard isRunning, let p = process, p.isRunning else { return }
+        interruptedRequest = true
+        statusLabel.stringValue = "Interrupted"
+        p.interrupt()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self, self.process === p, p.isRunning else { return }
+            p.terminate()
+        }
+    }
+
+    private func finishOrNext() {
+        if !queuedRequests.isEmpty {
+            let next = queuedRequests.removeFirst()
+            startRequest(next)
+        } else {
+            setRunning(false)
         }
     }
 
@@ -901,8 +984,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func updateAssistantMessage() {
-        if conversation.isEmpty { return }
-        conversation[conversation.count - 1] = ("assistant", assistantText)
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        conversation[idx] = ("assistant", assistantText)
         renderTranscript()
     }
 
@@ -1090,9 +1173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func setRunning(_ running: Bool) {
         isRunning = running
-        sendButton.isEnabled = !running
-        inputField.isEnabled = !running
-        attachButton.isEnabled = !running
+        sendButton.isEnabled = true
+        inputField.isEnabled = true
+        attachButton.isEnabled = true
         newSessionButton.isEnabled = !running
         if !running { panel.makeFirstResponder(inputField) }
     }
@@ -1100,6 +1183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     // MARK: - Notifications
 
     private func notifyReplyIfNeeded() {
+        guard !interruptedRequest else { return }
         let text = assistantText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if NSApp.isActive && panel.isVisible { return }

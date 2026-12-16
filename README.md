@@ -18,6 +18,8 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - System notification when a reply finishes while the panel is not active; click it to open the panel.
 - Menu-bar unread count for replies completed while the panel was hidden; cleared when the panel opens.
 - Up/Down arrow keys scroll the conversation when slash suggestions are not open.
+- Multiple messages can be queued while Hermes is replying; they run in order.
+- `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements
 
