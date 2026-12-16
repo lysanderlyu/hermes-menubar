@@ -178,6 +178,7 @@ struct ContentBlockRange {
 }
 
 let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
+let hermesContentBlockLinkAttribute = NSAttributedString.Key("HermesContentBlockLink")
 
 final class ClickableTextView: NSTextView {
     private var bubbles: [ChatBubbleRange] = []
@@ -301,6 +302,11 @@ final class ClickableTextView: NSTextView {
                        d.textView(self, clickedOnLink: link, at: idx) {
                         return
                     }
+                }
+                if let link = attrs[hermesContentBlockLinkAttribute] as? URL,
+                   let d = delegate as? AppDelegate,
+                   d.textView(self, clickedOnLink: link, at: idx) {
+                    return
                 }
             }
         }
@@ -2683,6 +2689,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 "tex", "plist", "env"].contains(ext)
     }
 
+    private func syntaxLanguage(forPath path: String) -> String? {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        switch ext {
+        case "py": return "python"
+        case "sh", "bash", "zsh": return "shell"
+        case "json": return "json"
+        case "html", "htm", "xml": return "html"
+        case "md", "markdown": return "markdown"
+        case "yml", "yaml": return "yaml"
+        case "toml", "ini", "conf", "cfg", "env": return ext
+        case "sql": return "sql"
+        case "js", "jsx", "ts", "tsx", "swift", "c", "h", "cpp", "hpp", "cc",
+             "java", "go", "rs", "css", "scss", "less":
+            return ext
+        default: return nil
+        }
+    }
+
+    private func styledTextPreview(_ preview: String, path: String, font: NSFont, color: NSColor,
+                                   paragraphStyle: NSParagraphStyle, onDark: Bool, linkURL: URL) -> NSMutableAttributedString {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraphStyle,
+            hermesContentBlockAttribute: true,
+            hermesContentBlockLinkAttribute: linkURL
+        ]
+        let attr = NSMutableAttributedString(string: preview, attributes: attrs)
+        if let lang = syntaxLanguage(forPath: path) {
+            applySyntaxHighlighting(to: attr, range: NSRange(location: 0, length: attr.length),
+                                    language: lang, onDark: onDark)
+        }
+        attr.addAttribute(hermesContentBlockLinkAttribute, value: linkURL,
+                          range: NSRange(location: 0, length: attr.length))
+        return attr
+    }
+
     private func textDocumentPreview(_ path: String, maxLines: Int = 4, maxChars: Int = 240) -> String? {
         guard let local = normalizedLocalPath(path), isTextDocument(local) else { return nil }
         guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: local)) else { return nil }
@@ -2870,24 +2913,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                                                 linkURL: url, alignment: .right))
                         } else if let preview = textDocumentPreview(path) {
                             let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
-                            block.append(NSAttributedString(string: "\n📄 \(url.lastPathComponent) · text preview\n", attributes: [
+                            let headerAttrs: [NSAttributedString.Key: Any] = [
                                 .font: labelFont,
                                 .foregroundColor: NSColor.white.withAlphaComponent(0.82),
-                                .link: url,
-                                .paragraphStyle: style
-                            ]))
+                                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                .paragraphStyle: style,
+                                hermesContentBlockLinkAttribute: url
+                            ]
+                            block.append(NSAttributedString(string: "\n📄 \(url.lastPathComponent) · text preview\n", attributes: headerAttrs))
                             let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                             previewStyle.alignment = .left
                             previewStyle.firstLineHeadIndent = style.headIndent
                             previewStyle.paragraphSpacingBefore = 6
-                            var previewAttrs: [NSAttributedString.Key: Any] = [
-                                .font: mono,
-                                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
-                                .link: url,
-                                .paragraphStyle: previewStyle
-                            ]
-                            previewAttrs[hermesContentBlockAttribute] = true
-                            block.append(NSAttributedString(string: preview, attributes: previewAttrs))
+                            block.append(styledTextPreview(preview, path: path, font: mono,
+                                                           color: NSColor.white.withAlphaComponent(0.95),
+                                                           paragraphStyle: previewStyle, onDark: true, linkURL: url))
                         } else {
                             block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)", attributes: [
                                 .font: bodyFont,
@@ -2967,18 +3007,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         applyFonts()
     }
 
-    private func applySyntaxHighlighting(to attr: NSMutableAttributedString, range: NSRange, language: String?) {
+    private func applySyntaxHighlighting(to attr: NSMutableAttributedString, range: NSRange, language: String?, onDark: Bool = false) {
         guard range.length > 0, range.location + range.length <= attr.length else { return }
         let full = attr.string
         let lang = (language ?? "").lowercased()
         var masked = [Bool](repeating: false, count: range.length)
 
-        let commentColor = NSColor.secondaryLabelColor
-        let stringColor = NSColor.systemRed
-        let keywordColor = NSColor.systemPurple
-        let numberColor = NSColor.systemBlue
-        let typeColor = NSColor.systemTeal
-        let keyColor = NSColor.systemBlue
+        let commentColor = onDark ? NSColor(calibratedWhite: 0.62, alpha: 1) : NSColor.secondaryLabelColor
+        let stringColor = onDark ? NSColor(calibratedRed: 1.0, green: 0.55, blue: 0.50, alpha: 1) : NSColor.systemRed
+        let keywordColor = onDark ? NSColor(calibratedRed: 0.80, green: 0.62, blue: 1.0, alpha: 1) : NSColor.systemPurple
+        let numberColor = onDark ? NSColor(calibratedRed: 0.45, green: 0.72, blue: 1.0, alpha: 1) : NSColor.systemBlue
+        let typeColor = onDark ? NSColor(calibratedRed: 0.45, green: 0.85, blue: 0.82, alpha: 1) : NSColor.systemTeal
+        let keyColor = onDark ? NSColor(calibratedRed: 0.45, green: 0.72, blue: 1.0, alpha: 1) : NSColor.systemBlue
 
         func intersectsMask(_ r: NSRange) -> Bool {
             let lo = max(r.location, range.location)
@@ -3012,8 +3052,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let isPython = ["python", "py", "python3"].contains(lang)
         let isShell = ["bash", "sh", "zsh", "shell", "console"].contains(lang)
         let isSQL = lang == "sql"
+        let isMarkdown = lang == "md" || lang == "markdown"
+        let isYAML = lang == "yaml" || lang == "yml"
+        let isINI = ["ini", "conf", "cfg", "toml", "env"].contains(lang)
 
-        if isHTML {
+        if isMarkdown {
+            regex(#"^#{1,6}[^\n]*"#, options: .anchorsMatchLines, color: keywordColor)
+            regex(#"`[^`\n]+`"#, color: stringColor)
+            regex(#"\[[^\]]+\]\([^)]+\)"#, color: typeColor)
+        } else if isYAML {
+            regex(#"#[^\n]*"#, color: commentColor)
+            regex(#"^[ \t]*(?:- )?[A-Za-z0-9_.-]+(?=\s*:)"#, options: .anchorsMatchLines, color: keyColor)
+            regex(#""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"#, color: stringColor)
+        } else if isINI {
+            regex(#"^[ \t]*[#;][^\n]*"#, options: .anchorsMatchLines, color: commentColor)
+            regex(#"^[ \t]*\[[^\]\n]+\]"#, options: .anchorsMatchLines, color: keywordColor)
+            regex(#"^[ \t]*[A-Za-z0-9_.-]+(?=[ \t]*=)"#, options: .anchorsMatchLines, color: keyColor)
+            regex(#""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"#, color: stringColor)
+        } else if isHTML {
             regex(#"<!--[\s\S]*?-->"#, options: .dotMatchesLineSeparators, color: commentColor)
             regex(#"</?[A-Za-z][^>]*>"#, color: keywordColor)
         } else if isPython {
@@ -3191,23 +3247,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     let url = URL(fileURLWithPath: local)
                     let nameFont = NSFont.systemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .semibold)
                     let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
-                    out.append(NSAttributedString(string: "📄 \(url.lastPathComponent) · text preview\n", attributes: [
+                    let headerAttrs: [NSAttributedString.Key: Any] = [
                         .font: nameFont,
                         .foregroundColor: NSColor.secondaryLabelColor,
-                        .link: url,
-                        .paragraphStyle: style
-                    ]))
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .paragraphStyle: style,
+                        hermesContentBlockLinkAttribute: url
+                    ]
+                    out.append(NSAttributedString(string: "📄 \(url.lastPathComponent) · text preview\n", attributes: headerAttrs))
                     let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                     previewStyle.alignment = .left
+                    previewStyle.firstLineHeadIndent = style.headIndent
                     previewStyle.paragraphSpacingBefore = 6
-                    var previewAttrs: [NSAttributedString.Key: Any] = [
-                        .font: mono,
-                        .foregroundColor: NSColor.labelColor,
-                        .link: url,
-                        .paragraphStyle: previewStyle
-                    ]
-                    previewAttrs[hermesContentBlockAttribute] = true
-                    out.append(NSAttributedString(string: preview, attributes: previewAttrs))
+                    out.append(styledTextPreview(preview, path: local, font: mono,
+                                                 color: NSColor.labelColor, paragraphStyle: previewStyle,
+                                                 onDark: false, linkURL: url))
                 } else {
                     out.append(renderMarkdownImage(alt: "", target: segment.content, bodyFont: bodyFont,
                                                    alignment: style.alignment, maxWidth: max(80, maxImageWidth),
