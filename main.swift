@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var attachments: [URL] = []
     private var isRunning = false
     private var previousApp: NSRunningApplication?
+    private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
@@ -102,10 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.image?.isTemplate = false
             return
         }
-        if let url = Bundle.main.url(forResource: "avatar", withExtension: "png"), let img = NSImage(contentsOf: url) {
-            img.size = NSSize(width: 18, height: 18)
-            button.image = img
-            button.image?.isTemplate = false
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        if let symbol = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "Hermes")?.withSymbolConfiguration(config) {
+            symbol.isTemplate = true
+            button.image = symbol
         } else {
             button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
             button.image?.isTemplate = true
@@ -396,6 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 previousApp = front
             }
         }
+        inputSourceToRestore = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
         positionPanel()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -406,7 +408,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let end = (self.inputField.stringValue as NSString).length
                 editor.selectedRange = NSRange(location: end, length: 0)
             }
+            self.restoreInputSource()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.restoreInputSource()
+        }
+    }
+
+    private func restoreInputSource() {
+        guard let source = inputSourceToRestore else { return }
+        TISSelectInputSource(source)
     }
 
     private func restorePreviousApp() {
@@ -427,10 +438,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if inputField.isEnabled {
             panel.makeFirstResponder(inputField)
         }
+        restoreInputSource()
     }
 
     private func hidePanel() {
         panel.orderOut(nil)
+        inputSourceToRestore = nil
         restorePreviousApp()
     }
 
