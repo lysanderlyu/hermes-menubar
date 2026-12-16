@@ -41,6 +41,9 @@ cp "Info.plist" "$APP_DIR/Contents/Info.plist"
 if [ -f "avatar.png" ]; then
   cp "avatar.png" "$APP_DIR/Contents/Resources/avatar.png"
 fi
+if [ -f "AppIcon.icns" ]; then
+  cp "AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 swiftc -swift-version 5 "main.swift" \
   -o "$APP_DIR/Contents/MacOS/$APP_NAME.new" \

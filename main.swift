@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon
 import UserNotifications
+import UniformTypeIdentifiers
 
 final class HermesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -69,21 +70,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     // MARK: - UI
 
+    private var customIconURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("HermesBar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("icon.png")
+    }
+
+    private func applyStatusIcon() {
+        guard let button = statusItem.button else { return }
+        if let custom = NSImage(contentsOf: customIconURL) {
+            custom.size = NSSize(width: 18, height: 18)
+            button.image = custom
+            button.image?.isTemplate = false
+            return
+        }
+        if let url = Bundle.main.url(forResource: "avatar", withExtension: "png"), let img = NSImage(contentsOf: url) {
+            img.size = NSSize(width: 18, height: 18)
+            button.image = img
+            button.image?.isTemplate = false
+        } else {
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
+            button.image?.isTemplate = true
+        }
+    }
+
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            if let url = Bundle.main.url(forResource: "avatar", withExtension: "png"), let img = NSImage(contentsOf: url) {
-                img.size = NSSize(width: 18, height: 18)
-                button.image = img
-                button.image?.isTemplate = false
-            } else {
-                button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
-                button.image?.isTemplate = true
-            }
             button.toolTip = "Hermes Bar (⌃⌥Space)"
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            applyStatusIcon()
         }
     }
 
@@ -265,6 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: panel.isVisible ? "Hide" : "Show", action: #selector(toggleFromMenu), keyEquivalent: "")
+            menu.addItem(withTitle: "Choose Icon…", action: #selector(chooseIcon), keyEquivalent: "")
+            menu.addItem(withTitle: "Reset Icon", action: #selector(resetIcon), keyEquivalent: "")
             menu.addItem(NSMenuItem.separator())
             menu.addItem(withTitle: "Quit HermesBar", action: #selector(quitApp), keyEquivalent: "q")
             statusItem.menu = menu
@@ -277,6 +298,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     @objc private func toggleFromMenu() { togglePanel() }
     @objc private func quitApp() { NSApp.terminate(nil) }
+
+    @objc private func chooseIcon() {
+        let open = NSOpenPanel()
+        open.allowedContentTypes = [.image]
+        open.allowsMultipleSelection = false
+        open.message = "Choose a menu bar icon"
+        if open.runModal() == .OK, let url = open.url {
+            saveIcon(from: url)
+            applyStatusIcon()
+        }
+    }
+
+    @objc private func resetIcon() {
+        try? FileManager.default.removeItem(at: customIconURL)
+        applyStatusIcon()
+    }
+
+    private func saveIcon(from url: URL) {
+        guard let img = NSImage(contentsOf: url) else { return }
+        let target = NSSize(width: 64, height: 64)
+        let out = NSImage(size: target)
+        out.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let s = img.size
+        let side = min(s.width, s.height)
+        let crop = NSRect(x: (s.width - side) / 2, y: (s.height - side) / 2, width: side, height: side)
+        img.draw(in: NSRect(origin: .zero, size: target), from: crop, operation: .copy, fraction: 1)
+        out.unlockFocus()
+        guard let tiff = out.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: customIconURL)
+    }
 
     private func togglePanel() {
         if panel.isVisible {
