@@ -709,6 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func statusItemClicked(_ sender: Any?) {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
             let menu = NSMenu()
+            menu.autoenablesItems = false
             menu.addItem(makeMenuItem(panel.isVisible ? "Hide" : "Show", #selector(toggleFromMenu)))
             menu.addItem(makeMenuItem("Choose Icon…", #selector(chooseIcon)))
             menu.addItem(makeMenuItem("Reset Icon", #selector(resetIcon)))
@@ -718,6 +719,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let yoloItem = makeMenuItem("Auto-approve Dangerous Commands", #selector(toggleAutoApprove))
             yoloItem.state = autoApproveCommands ? .on : .off
             menu.addItem(yoloItem)
+            menu.addItem(NSMenuItem.separator())
+            let cancelLast = makeMenuItem("Cancel Last Queued Message", #selector(cancelLastQueued))
+            cancelLast.isEnabled = !queuedRequests.isEmpty
+            menu.addItem(cancelLast)
+            let cancelAll = makeMenuItem("Cancel All Queued Messages", #selector(cancelAllQueued))
+            cancelAll.isEnabled = !queuedRequests.isEmpty
+            menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
             menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
             statusItem.menu = menu
@@ -744,6 +752,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return SMAppService.mainApp.status == .enabled
         }
         return false
+    }
+
+    @objc private func cancelLastQueued() {
+        guard let last = queuedRequests.popLast() else { return }
+        if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == last.userVisible }) {
+            conversation.remove(at: idx)
+        }
+        updateQueueStatus()
+        saveState()
+        renderTranscript()
+    }
+
+    @objc private func cancelAllQueued() {
+        guard !queuedRequests.isEmpty else { return }
+        let pending = queuedRequests
+        queuedRequests.removeAll()
+        for req in pending.reversed() {
+            if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == req.userVisible }) {
+                conversation.remove(at: idx)
+            }
+        }
+        updateQueueStatus()
+        saveState()
+        renderTranscript()
+    }
+
+    private func updateQueueStatus() {
+        if isRunning {
+            let count = queuedRequests.count
+            statusLabel.stringValue = count == 0 ? "Replying…" : "Queued (\(count))"
+        } else {
+            statusLabel.stringValue = "Ready"
+        }
+        updateUnreadBadge()
     }
 
     @objc private func toggleAutoApprove() {
