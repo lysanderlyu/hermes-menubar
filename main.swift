@@ -283,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var pendingDraft = ""
     private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, attributed: NSAttributedString)] = [:]
 
+    private var tabStack: NSStackView!
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
     private var suggestionsScroll: NSScrollView!
@@ -457,9 +458,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateSessionHeader() {
         guard !suppressUI, headerLabel != nil else { return }
-        headerLabel.stringValue = sessions.count > 1
-            ? "Hermes  \(currentIndex + 1)/\(sessions.count)"
-            : "Hermes"
+        headerLabel.stringValue = "Hermes"
+        updateSessionTabs()
+    }
+
+    private func tabTitle(for item: SessionStore, index: Int) -> String {
+        var title = "Chat \(index + 1)"
+        if let first = item.conversation.first(where: {
+            $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
+            var snippet = first.1.replacingOccurrences(of: "\n", with: " ")
+            while snippet.contains("  ") { snippet = snippet.replacingOccurrences(of: "  ", with: " ") }
+            snippet = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+            if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
+            if !snippet.isEmpty { title = "\(index + 1)  \(snippet)" }
+        }
+        if item.isRunning { title += "  •" }
+        return title
+    }
+
+    private func updateSessionTabs() {
+        guard !suppressUI, tabStack != nil else { return }
+        for view in tabStack.arrangedSubviews {
+            tabStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for (idx, item) in sessions.enumerated() {
+            let title = tabTitle(for: item, index: idx)
+            let button = NSButton(title: title, target: self, action: #selector(tabButtonClicked(_:)))
+            button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 6
+            button.layer?.backgroundColor = (idx == currentIndex
+                ? NSColor.controlAccentColor.withAlphaComponent(0.22)
+                : NSColor.clear).cgColor
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular),
+                .foregroundColor: idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
+            ])
+            button.tag = idx
+            button.toolTip = "Chat \(idx + 1) — Ctrl+\(idx + 1)"
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
+            tabStack.addArrangedSubview(button)
+        }
+        if sessions.count < 9 {
+            let plus = NSButton(title: "+", target: self, action: #selector(newSession))
+            plus.isBordered = false
+            plus.wantsLayer = true
+            plus.layer?.cornerRadius = 6
+            plus.attributedTitle = NSAttributedString(string: "+", attributes: [
+                .font: NSFont.systemFont(ofSize: 14, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ])
+            plus.toolTip = "New chat (Cmd+N)"
+            plus.translatesAutoresizingMaskIntoConstraints = false
+            plus.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            plus.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            tabStack.addArrangedSubview(plus)
+        }
+    }
+
+    @objc private func tabButtonClicked(_ sender: NSButton) {
+        guard sender.tag >= 0 else { return }
+        switchToSession(sender.tag)
+    }
+
+    private func refreshTabsSoon() {
+        if suppressUI {
+            DispatchQueue.main.async { [weak self] in
+                self?.updateSessionTabs()
+            }
+        } else {
+            updateSessionTabs()
+        }
     }
 
     private func finalizeLoadedSession(_ item: SessionStore) {
@@ -725,6 +798,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerStack.spacing = 8
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
+        tabStack = NSStackView()
+        tabStack.orientation = .horizontal
+        tabStack.alignment = .centerY
+        tabStack.spacing = 4
+        tabStack.translatesAutoresizingMaskIntoConstraints = false
+
         transcript = ClickableTextView()
         transcript.delegate = self
         transcript.isEditable = false
@@ -808,6 +887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputStack.spacing = 6
         inputStack.translatesAutoresizingMaskIntoConstraints = false
 
+        background.addSubview(tabStack)
         background.addSubview(headerStack)
         background.addSubview(scroll)
         background.addSubview(suggestionsScroll)
@@ -815,7 +895,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.addSubview(inputStack)
 
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 38),
+            tabStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 34),
+            tabStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            tabStack.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -14),
+            tabStack.heightAnchor.constraint(equalToConstant: 26),
+
+            headerStack.topAnchor.constraint(equalTo: tabStack.bottomAnchor, constant: 4),
             headerStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             headerStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
 
@@ -1408,6 +1493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         runState = .idle
         updateUnreadBadge()
         statusLabel.stringValue = "Cleared"
+        updateSessionHeader()
         renderTranscript()
         saveState()
         panel.makeFirstResponder(inputField)
@@ -1626,6 +1712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         saveState()
         renderTranscript()
+        updateSessionTabs()
         inputField.stringValue = ""
         updateInputHeight()
         attachments.removeAll()
@@ -1654,6 +1741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         setRunning(true)
         runState = .running
         updateUnreadBadge()
+        refreshTabsSoon()
         if !suppressUI { statusLabel.stringValue = "" }
 
         if useGatewayMode {
@@ -1961,6 +2049,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         saveState()
         renderTranscript()
         updateUnreadBadge()
+        refreshTabsSoon()
         finishOrNext()
     }
 
