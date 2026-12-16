@@ -185,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        pruneOldPastedMedia()
         if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showPanel()
@@ -653,6 +654,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                self?.isRunning == true {
                 self?.interruptCurrentRequest()
                 return nil
+            }
+            if event.modifierFlags.contains(.command),
+               self?.panel.isVisible == true {
+                let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+                if key == "k", self?.isRunning == false {
+                    self?.clearTranscript()
+                    return nil
+                }
+                if key == "n", self?.isRunning == false {
+                    self?.newSession()
+                    return nil
+                }
+                if key == "c", event.modifierFlags.contains(.shift) {
+                    self?.copyLastReply()
+                    return nil
+                }
             }
             if event.modifierFlags.contains(.command),
                event.charactersIgnoringModifiers?.lowercased() == "v",
@@ -1136,6 +1153,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } catch {
             return nil
         }
+    }
+
+    private func pruneOldPastedMedia() {
+        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        for file in files where file.lastPathComponent.hasPrefix("pasted-") {
+            if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               date < cutoff {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private func copyLastReply() {
+        guard let last = conversation.last(where: { pair in
+            pair.0 == "assistant" && !pair.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else {
+            statusLabel.stringValue = "No reply to copy"
+            return
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(last.1, forType: .string)
+        statusLabel.stringValue = "Copied last reply"
     }
 
     private func updateAttachmentLabel() {
@@ -2061,6 +2106,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return true
         } else if commandSelector == #selector(NSResponder.moveDown(_:)) {
             scrollTranscript(by: fontSize * 2)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.deleteBackward(_:)),
+           inputField.stringValue.isEmpty, !attachments.isEmpty {
+            attachments.removeLast()
+            updateAttachmentLabel()
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
