@@ -39,7 +39,7 @@ The app is installed to `/Applications/HermesBar.app` when that folder is writab
 | Show / hide panel | `Ctrl+Option+Space` |
 | Hide panel | `Esc` |
 | Send | `Enter` |
-| New session | `新会话` button |
+| New session | `New chat` button |
 | Attach files | Paperclip button |
 
 ## Notes

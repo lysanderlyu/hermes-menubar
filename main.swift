@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var sessionID: String?
     private var attachments: [URL] = []
     private var isRunning = false
+    private var previousApp: NSRunningApplication?
 
     private var hermesPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -103,12 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         header.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         header.textColor = .labelColor
 
-        statusLabel = NSTextField(labelWithString: "⌃⌥Space 呼出 · Esc 收起")
+        statusLabel = NSTextField(labelWithString: "⌃⌥Space to open · Esc to hide")
         statusLabel.font = NSFont.systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        newSessionButton = NSButton(title: "新会话", target: self, action: #selector(newSession))
+        newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
 
@@ -141,20 +142,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachmentLabel.lineBreakMode = .byTruncatingMiddle
         attachmentLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        attachButton = NSButton(image: NSImage(systemSymbolName: "paperclip", accessibilityDescription: "附件")!, target: self, action: #selector(chooseAttachments))
+        attachButton = NSButton(image: NSImage(systemSymbolName: "paperclip", accessibilityDescription: "Attach")!, target: self, action: #selector(chooseAttachments))
         attachButton.bezelStyle = .rounded
-        attachButton.toolTip = "添加文件"
+        attachButton.toolTip = "Attach files"
         attachButton.setButtonType(.momentaryPushIn)
 
         inputField = NSTextField()
-        inputField.placeholderString = "给 Hermes 发消息…"
+        inputField.placeholderString = "Message Hermes…"
         inputField.font = NSFont.systemFont(ofSize: 14)
         inputField.focusRingType = .none
         inputField.bezelStyle = .roundedBezel
         inputField.delegate = self
         inputField.translatesAutoresizingMaskIntoConstraints = false
 
-        sendButton = NSButton(title: "发送", target: self, action: #selector(sendMessage))
+        sendButton = NSButton(title: "Send", target: self, action: #selector(sendMessage))
         sendButton.bezelStyle = .rounded
         sendButton.keyEquivalent = "\r"
         sendButton.translatesAutoresizingMaskIntoConstraints = false
@@ -238,9 +239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func statusItemClicked(_ sender: Any?) {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(withTitle: panel.isVisible ? "隐藏" : "显示", action: #selector(toggleFromMenu), keyEquivalent: "")
+            menu.addItem(withTitle: panel.isVisible ? "Hide" : "Show", action: #selector(toggleFromMenu), keyEquivalent: "")
             menu.addItem(NSMenuItem.separator())
-            menu.addItem(withTitle: "退出 HermesBar", action: #selector(quitApp), keyEquivalent: "q")
+            menu.addItem(withTitle: "Quit HermesBar", action: #selector(quitApp), keyEquivalent: "q")
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -261,6 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showPanel() {
+        if previousApp == nil {
+            let front = NSWorkspace.shared.frontmostApplication
+            if front != NSRunningApplication.current {
+                previousApp = front
+            }
+        }
         positionPanel()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -274,6 +281,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func restorePreviousApp() {
+        guard let app = previousApp, app != NSRunningApplication.current else {
+            previousApp = nil
+            return
+        }
+        previousApp = nil
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: app)
+            app.activate(options: [.activateAllWindows])
+        } else {
+            app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         if inputField.isEnabled {
             panel.makeFirstResponder(inputField)
@@ -282,6 +303,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func hidePanel() {
         panel.orderOut(nil)
+        restorePreviousApp()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        restorePreviousApp()
     }
 
     // MARK: - Actions
@@ -292,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         assistantText = ""
         attachments.removeAll()
         updateAttachmentLabel()
-        statusLabel.stringValue = "新会话"
+        statusLabel.stringValue = "New chat"
         renderTranscript()
         inputField.stringValue = ""
         panel.makeFirstResponder(inputField)
@@ -303,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         open.canChooseFiles = true
         open.canChooseDirectories = false
         open.allowsMultipleSelection = true
-        open.message = "选择要发给 Hermes 的文件"
+        open.message = "Choose files to send to Hermes"
         if open.runModal() == .OK {
             attachments.append(contentsOf: open.urls)
             updateAttachmentLabel()
@@ -318,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             attachmentLabel.isHidden = false
             let names = attachments.map { $0.lastPathComponent }.joined(separator: ", ")
-            attachmentLabel.stringValue = "附件：\(names)"
+            attachmentLabel.stringValue = "Attached: \(names)"
         }
     }
 
@@ -329,10 +355,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         var query = text
         if !attachments.isEmpty {
-            query += "\n\n附件：\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
+            query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
 
-        let userVisible = text.isEmpty ? "（附件）" : text
+        let userVisible = text.isEmpty ? "(attachments)" : text
         conversation.append(("user", userVisible))
         conversation.append(("assistant", ""))
         assistantText = ""
@@ -345,7 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         do {
             try query.write(to: tmp, atomically: true, encoding: .utf8)
         } catch {
-            statusLabel.stringValue = "写入查询失败：\(error.localizedDescription)"
+            statusLabel.stringValue = "Failed to write query: \(error.localizedDescription)"
             setRunning(false)
             return
         }
@@ -418,11 +444,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 try? FileManager.default.removeItem(at: tmp)
                 if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                     let err = self.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.statusLabel.stringValue = "失败：\(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
+                    self.statusLabel.stringValue = "Failed: \(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
                 } else if self.assistantText.isEmpty {
-                    self.statusLabel.stringValue = "已完成（无文本返回）"
+                    self.statusLabel.stringValue = "Done (no text)"
                 } else {
-                    self.statusLabel.stringValue = "完成"
+                    self.statusLabel.stringValue = "Done"
                 }
                 self.setRunning(false)
                 self.process = nil
@@ -434,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         do {
             try p.run()
         } catch {
-            statusLabel.stringValue = "启动失败：\(error.localizedDescription)"
+            statusLabel.stringValue = "Failed to start: \(error.localizedDescription)"
             setRunning(false)
             process = nil
         }
@@ -459,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             assistantText += delta
             updateAssistantMessage()
         } else if type == "tool_use", let name = obj["name"] as? String {
-            statusLabel.stringValue = "工具：\(name)"
+            statusLabel.stringValue = "Tool: \(name)"
         } else if type == "result" {
             if let sid = obj["session_id"] as? String, !sid.isEmpty {
                 sessionID = sid
@@ -469,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             updateAssistantMessage()
             if let error = obj["error"] as? String, !error.isEmpty {
-                statusLabel.stringValue = "错误：\(error)"
+                statusLabel.stringValue = "Error: \(error)"
             }
         }
     }
@@ -485,13 +511,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let bodyFont = NSFont.systemFont(ofSize: 13)
         let labelFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
         if conversation.isEmpty {
-            out.append(NSAttributedString(string: "按 ⌃⌥Space 呼出，输入消息后回车发送。", attributes: [
+            out.append(NSAttributedString(string: "Press ⌃⌥Space to open. Type a message and press Enter.", attributes: [
                 .font: bodyFont,
                 .foregroundColor: NSColor.secondaryLabelColor
             ]))
         } else {
             for (role, text) in conversation {
-                let label = role == "user" ? "你" : "Hermes"
+                let label = role == "user" ? "You" : "Hermes"
                 let color: NSColor = role == "user" ? .controlAccentColor : .secondaryLabelColor
                 out.append(NSAttributedString(string: label + "\n", attributes: [
                     .font: labelFont,
