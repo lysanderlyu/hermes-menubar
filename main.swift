@@ -796,6 +796,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
 
+        if text.lowercased() == "/clear" && attachments.isEmpty {
+            inputField.stringValue = ""
+            hideSuggestions()
+            if isRunning {
+                statusLabel.stringValue = "Cannot clear while replying"
+            } else {
+                clearTranscript()
+            }
+            return
+        }
+
         var query = text
         if !attachments.isEmpty {
             query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
