@@ -32,6 +32,7 @@ struct PersistedSession: Codable {
     let draft: String?
     let queued: [PersistedPending]?
     let attachmentMap: [String: [String]]?
+    let pendingAttachments: [String]?
 }
 
 struct PersistedState: Codable {
@@ -42,10 +43,12 @@ struct PersistedState: Codable {
     let attachmentMap: [String: [String]]?
     let sessions: [PersistedSession]?
     let currentSessionIndex: Int?
+    let pendingAttachments: [String]?
 
     init(sessionID: String?, conversation: [[String]], draft: String? = nil,
          queued: [PersistedPending]? = nil, attachmentMap: [String: [String]]? = nil,
-         sessions: [PersistedSession]? = nil, currentSessionIndex: Int? = nil) {
+         sessions: [PersistedSession]? = nil, currentSessionIndex: Int? = nil,
+         pendingAttachments: [String]? = nil) {
         self.sessionID = sessionID
         self.conversation = conversation
         self.draft = draft
@@ -53,6 +56,7 @@ struct PersistedState: Codable {
         self.attachmentMap = attachmentMap
         self.sessions = sessions
         self.currentSessionIndex = currentSessionIndex
+        self.pendingAttachments = pendingAttachments
     }
 }
 
@@ -467,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var speechAudioEngine: AVAudioEngine?
     private var voiceBaseText = ""
     private var isVoiceListening = false
+    private var stateSaveTimer: Timer?
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
@@ -661,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 for (key, value) in ps.attachmentMap ?? [:] {
                     if let idx = Int(key) { item.messageAttachments[idx] = value }
                 }
+                item.pendingAttachments = (ps.pendingAttachments ?? []).map { URL(fileURLWithPath: $0) }
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
@@ -679,6 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             for (key, value) in state.attachmentMap ?? [:] {
                 if let idx = Int(key) { item.messageAttachments[idx] = value }
             }
+            item.pendingAttachments = (state.pendingAttachments ?? []).map { URL(fileURLWithPath: $0) }
             sessions = [item]
             currentIndex = 0
         }
@@ -875,6 +882,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func saveState() {
+        stateSaveTimer?.invalidate()
+        stateSaveTimer = nil
         if !suppressUI, let field = inputField {
             session.draft = field.stringValue
             session.pendingAttachments = attachments
@@ -889,7 +898,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     conversation: item.conversation.map { [$0.0, $0.1] },
                                     draft: item.draft,
                                     queued: pending.isEmpty ? nil : pending,
-                                    attachmentMap: map.isEmpty ? nil : map)
+                                    attachmentMap: map.isEmpty ? nil : map,
+                                    pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path })
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -903,7 +913,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                    queued: pending.isEmpty ? nil : pending,
                                    attachmentMap: map.isEmpty ? nil : map,
                                    sessions: storedSessions,
-                                   currentSessionIndex: currentIndex)
+                                   currentSessionIndex: currentIndex,
+                                   pendingAttachments: current.pendingAttachments.isEmpty ? nil : current.pendingAttachments.map { $0.path })
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: .atomic)
     }
@@ -1769,9 +1780,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return cell
     }
 
+    private func scheduleStateSave() {
+        stateSaveTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in
+            self?.stateSaveTimer = nil
+            self?.saveState()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        stateSaveTimer = timer
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         updateSuggestions()
         updateInputHeight()
+        session.draft = inputField.stringValue
+        scheduleStateSave()
     }
 
     private func updateInputHeight() {
@@ -1922,6 +1945,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         updateAttachmentLabel()
+        saveState()
         panel.makeFirstResponder(inputField)
     }
 
@@ -2008,6 +2032,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard sender.tag >= 0, sender.tag < attachments.count else { return }
         attachments.remove(at: sender.tag)
         updateAttachmentLabel()
+        saveState()
         panel.makeFirstResponder(inputField)
     }
 
@@ -2030,6 +2055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.draft = combined
             updateInputHeight()
             updateSuggestions()
+            scheduleStateSave()
             if let editor = inputField.currentEditor() {
                 editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
             }
