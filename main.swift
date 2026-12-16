@@ -1332,6 +1332,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.interruptCurrentRequest()
                 return nil
             }
+            if event.modifierFlags.contains(.control),
+               event.charactersIgnoringModifiers?.lowercased() == "t",
+               self?.panel.isVisible == true {
+                self?.toggleVoiceInput()
+                return nil
+            }
             if event.modifierFlags.contains(.option),
                event.keyCode == 17,
                self?.panel.isVisible == true {
@@ -1350,7 +1356,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
                 if key == "t" {
-                    self?.toggleVoiceInput()
+                    self?.newSession()
+                    return nil
+                }
+                if key == "w" {
+                    self?.closeCurrentSession()
                     return nil
                 }
                 if key == "c", event.modifierFlags.contains(.shift) {
@@ -1921,6 +1931,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         spinner.isHidden = true
         statusLabel.stringValue = "New chat"
         updateSessionHeader()
+        renderTranscript()
+        updateUnreadBadge()
+        saveState()
+        panel.makeFirstResponder(inputField)
+    }
+
+    private func closeCurrentSession() {
+        guard sessions.count > 1 else {
+            hidePanel()
+            return
+        }
+        guard !isRunning else {
+            statusLabel.stringValue = "Cannot close a running tab"
+            return
+        }
+        if isVoiceListening { stopVoiceInput() }
+        syncActiveUIState()
+        if revealTimer != nil { finishReveal() }
+        stopWatchdog()
+        sessions.remove(at: currentIndex)
+        currentIndex = min(currentIndex, sessions.count - 1)
+        messageRenderCache.removeAll()
+        hideSuggestions()
+        inputField.stringValue = session.draft
+        updateInputHeight()
+        attachments = session.pendingAttachments
+        updateAttachmentLabel()
+        updateSessionHeader()
+        if isRunning {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            statusLabel.stringValue = queuedRequests.isEmpty ? "Replying…" : "Queued (\(queuedRequests.count))"
+            startWatchdog()
+        } else {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            switch session.runState {
+            case .done: statusLabel.stringValue = "Done"
+            case .failed: statusLabel.stringValue = "Error"
+            case .stopped: statusLabel.stringValue = "Interrupted"
+            default: statusLabel.stringValue = "Ready"
+            }
+        }
         renderTranscript()
         updateUnreadBadge()
         saveState()
