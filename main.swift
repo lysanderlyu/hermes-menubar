@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var previousApp: NSRunningApplication?
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
+    private var unreadCount = 0
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
 
@@ -114,13 +115,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func buildStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.toolTip = "Hermes Bar (⌃⌥Space)"
+            button.imagePosition = .imageLeft
+            button.imageHugsTitle = true
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             applyStatusIcon()
+            updateUnreadBadge()
+        }
+    }
+
+    private func updateUnreadBadge() {
+        guard let button = statusItem.button else { return }
+        if unreadCount > 0 {
+            button.title = unreadCount > 99 ? "99+" : "\(unreadCount)"
+        } else {
+            button.title = ""
         }
     }
 
@@ -391,6 +405,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showPanel() {
+        if unreadCount != 0 {
+            unreadCount = 0
+            updateUnreadBadge()
+        }
         if previousApp == nil {
             let front = NSWorkspace.shared.frontmostApplication
             if front != NSRunningApplication.current {
@@ -938,6 +956,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+        unreadCount += 1
+        updateUnreadBadge()
     }
 
     private func notificationPreview(_ text: String) -> String {

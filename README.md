@@ -15,6 +15,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Attach files with the paperclip button; a single image is passed via `--image`.
 - Right-click the menu-bar icon to quit.
 - System notification when a reply finishes while the panel is not active; click it to open the panel.
+- Menu-bar unread count for replies completed while the panel was hidden; cleared when the panel opens.
 
 ## Requirements
 
