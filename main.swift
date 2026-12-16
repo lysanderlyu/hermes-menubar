@@ -33,6 +33,7 @@ struct PersistedSession: Codable {
     let queued: [PersistedPending]?
     let attachmentMap: [String: [String]]?
     let pendingAttachments: [String]?
+    let customTitle: String?
 }
 
 struct PersistedState: Codable {
@@ -209,6 +210,22 @@ func copyURLFileToPasteboard(_ url: URL) {
     pb.clearContents()
     if !pb.writeObjects([url as NSURL]) {
         pb.setString(url.standardizedFileURL.path, forType: .string)
+    }
+}
+
+final class TabButton: NSButton {
+    var onRename: (() -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Rename Tab…", action: #selector(renameFromMenu), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func renameFromMenu() {
+        onRename?()
     }
 }
 
@@ -452,6 +469,7 @@ final class SessionStore {
     var stderrText = ""
     var draft = ""
     var pendingAttachments: [URL] = []
+    var customTitle: String?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -667,6 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     if let idx = Int(key) { item.messageAttachments[idx] = value }
                 }
                 item.pendingAttachments = (ps.pendingAttachments ?? []).map { URL(fileURLWithPath: $0) }
+                item.customTitle = ps.customTitle
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
@@ -718,6 +737,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func tabTitle(for item: SessionStore, index: Int) -> String {
+        if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            let compact = custom.replacingOccurrences(of: "\n", with: " ")
+            var title = compact.count > 16 ? String(compact.prefix(15)) + "…" : compact
+            if item.isRunning { title += "  •" }
+            return title
+        }
         var title = "Chat \(index + 1)"
         if let first = item.conversation.first(where: {
             $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -740,7 +765,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         for (idx, item) in sessions.enumerated() {
             let title = tabTitle(for: item, index: idx)
-            let button = NSButton(title: title, target: self, action: #selector(tabButtonClicked(_:)))
+            let button = TabButton(title: title, target: self, action: #selector(tabButtonClicked(_:)))
+            button.onRename = { [weak self] in self?.renameSession(at: idx) }
             button.isBordered = false
             button.wantsLayer = true
             button.layer?.cornerRadius = 6
@@ -752,7 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .foregroundColor: idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
             ])
             button.tag = idx
-            button.toolTip = "Chat \(idx + 1) — Ctrl+\(idx + 1)"
+            button.toolTip = item.customTitle == nil ? "Chat \(idx + 1) — Ctrl+\(idx + 1)" : "Custom tab — Ctrl+\(idx + 1)"
             button.translatesAutoresizingMaskIntoConstraints = false
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
@@ -777,7 +803,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     @objc private func tabButtonClicked(_ sender: NSButton) {
         guard sender.tag >= 0 else { return }
-        switchToSession(sender.tag)
+        if (NSApp.currentEvent?.clickCount ?? 0) >= 2 {
+            renameSession(at: sender.tag)
+        } else {
+            switchToSession(sender.tag)
+        }
+    }
+
+    private func renameSession(at index: Int) {
+        guard index >= 0, index < sessions.count else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Tab"
+        alert.informativeText = "Leave empty to use the automatic conversation title."
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = sessions[index].customTitle ?? ""
+        field.placeholderString = "Tab name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.sessions[index].customTitle = name.isEmpty ? nil : String(name.prefix(40))
+                self.updateSessionTabs()
+                self.saveState()
+            }
+            self.panel.makeFirstResponder(self.inputField)
+        }
+        if panel.isVisible {
+            alert.beginSheetModal(for: panel, completionHandler: completion)
+        } else {
+            completion(alert.runModal())
+        }
     }
 
     private func refreshTabsSoon() {
@@ -899,7 +958,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     draft: item.draft,
                                     queued: pending.isEmpty ? nil : pending,
                                     attachmentMap: map.isEmpty ? nil : map,
-                                    pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path })
+                                    pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path },
+                                    customTitle: item.customTitle)
         }
         let current = session
         let pending = current.queuedRequests.map {
