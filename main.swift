@@ -1713,7 +1713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let command = event["command"] as? String ?? ""
         let description = event["description"] as? String ?? ""
         let choices = (event["choices"] as? [String]) ?? ["once", "deny"]
-        let requestID = event["request_id"] as? String
+        let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
         let generation = event["execution_generation"]
         let alert = NSAlert()
         alert.messageText = "Approval Required"
