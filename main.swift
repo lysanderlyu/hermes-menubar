@@ -21,6 +21,7 @@ struct PersistedPending: Codable {
     let query: String
     let userVisible: String
     let imagePath: String?
+    let attachmentPaths: [String]?
 }
 
 struct PersistedState: Codable {
@@ -28,12 +29,15 @@ struct PersistedState: Codable {
     let conversation: [[String]]
     let draft: String?
     let queued: [PersistedPending]?
+    let attachmentMap: [String: [String]]?
 
-    init(sessionID: String?, conversation: [[String]], draft: String? = nil, queued: [PersistedPending]? = nil) {
+    init(sessionID: String?, conversation: [[String]], draft: String? = nil,
+         queued: [PersistedPending]? = nil, attachmentMap: [String: [String]]? = nil) {
         self.sessionID = sessionID
         self.conversation = conversation
         self.draft = draft
         self.queued = queued
+        self.attachmentMap = attachmentMap
     }
 }
 
@@ -41,6 +45,14 @@ struct PendingRequest {
     let query: String
     let userVisible: String
     let imagePath: String?
+    let attachmentPaths: [String]
+
+    init(query: String, userVisible: String, imagePath: String? = nil, attachmentPaths: [String] = []) {
+        self.query = query
+        self.userVisible = userVisible
+        self.imagePath = imagePath
+        self.attachmentPaths = attachmentPaths
+    }
 }
 
 enum RunState {
@@ -140,6 +152,25 @@ final class GatewaySSEDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
+final class ClickableTextView: NSTextView {
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        if let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 {
+            let idx = lm.characterIndex(for: containerPoint, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
+            if idx < storage.length {
+                let attrs = storage.attributes(at: idx, effectiveRange: nil)
+                if attrs[.attachment] != nil, let link = attrs[.link],
+                   let d = delegate as? AppDelegate,
+                   d.textView(self, clickedOnLink: link, at: idx) {
+                    return
+                }
+            }
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -197,8 +228,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var pendingApprovals: [[String: Any]] = []
     private var activeApprovalAlert: NSAlert?
     private var closingApproval = false
+    private var messageAttachments: [Int: [String]] = [:]
+    private var localImageCache: [String: NSImage] = [:]
+    private var remoteImageCache: [String: NSImage] = [:]
+    private var remoteImageLoading: Set<String> = []
+    private var remoteImageFailed: Set<String> = []
+    private var imagePreviewPanel: NSPanel?
     private var pendingDraft = ""
-    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attributed: NSAttributedString)] = [:]
+    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, attributed: NSAttributedString)] = [:]
 
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
@@ -316,8 +353,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             conversation.removeLast()
         }
         pendingDraft = state.draft ?? ""
+        messageAttachments = [:]
+        for (key, value) in state.attachmentMap ?? [:] {
+            if let idx = Int(key) { messageAttachments[idx] = value }
+        }
         queuedRequests = (state.queued ?? []).map {
-            PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath)
+            PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
+                           attachmentPaths: $0.attachmentPaths ?? [])
         }
         if !queuedRequests.isEmpty {
             var removed = 0
@@ -335,6 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 conversation[conversation.count - 1] = ("assistant", "(interrupted)")
             }
         }
+        messageAttachments = messageAttachments.filter { $0.key >= 0 && $0.key < conversation.count }
         if let sid = sessionID {
             cleanupStaleSession(sid)
         }
@@ -343,7 +386,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func resumeRestoredQueue() {
         guard !isRunning, !queuedRequests.isEmpty else { return }
         let req = queuedRequests.removeFirst()
+        let idx = conversation.count
         conversation.append(("user", req.userVisible))
+        if !req.attachmentPaths.isEmpty {
+            messageAttachments[idx] = req.attachmentPaths
+        }
         saveState()
         renderTranscript()
         startRequest(req)
@@ -403,9 +450,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func saveState() {
         let pending = queuedRequests.map {
-            PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath)
+            PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
+                             attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
         }
-        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] }, draft: inputField?.stringValue ?? "", queued: pending)
+        let attachmentMap = Dictionary(uniqueKeysWithValues: messageAttachments.map { (String($0.key), $0.value) })
+        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] },
+                                   draft: inputField?.stringValue ?? "", queued: pending,
+                                   attachmentMap: attachmentMap.isEmpty ? nil : attachmentMap)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: .atomic)
     }
@@ -548,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerStack.spacing = 8
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
-        transcript = NSTextView()
+        transcript = ClickableTextView()
         transcript.delegate = self
         transcript.isEditable = false
         transcript.isSelectable = true
@@ -719,13 +770,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 && self?.panel.isVisible == true {
-                if self?.suggestionsVisible == true {
-                    self?.hideSuggestions()
-                } else {
-                    self?.hidePanel()
+            if event.keyCode == 53 {
+                if let preview = self?.imagePreviewPanel, preview.isVisible {
+                    preview.close()
+                    self?.imagePreviewPanel = nil
+                    return nil
                 }
-                return nil
+                if self?.panel.isVisible == true {
+                    if self?.suggestionsVisible == true {
+                        self?.hideSuggestions()
+                    } else {
+                        self?.hidePanel()
+                    }
+                    return nil
+                }
             }
             if event.modifierFlags.contains(.control),
                event.charactersIgnoringModifiers?.lowercased() == "c",
@@ -839,6 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let last = queuedRequests.popLast() else { return }
         if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == last.userVisible }) {
             conversation.remove(at: idx)
+            messageAttachments.removeValue(forKey: idx)
         }
         updateQueueStatus()
         saveState()
@@ -852,6 +911,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         for req in pending.reversed() {
             if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == req.userVisible }) {
                 conversation.remove(at: idx)
+                messageAttachments.removeValue(forKey: idx)
             }
         }
         updateQueueStatus()
@@ -1205,6 +1265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func clearTranscript() {
         guard !isRunning else { return }
         conversation.removeAll()
+        messageAttachments.removeAll()
         messageRenderCache.removeAll()
         activeAssistantIndex = nil
         stopRevealTimer()
@@ -1222,6 +1283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func newSession() {
         sessionID = nil
         conversation.removeAll()
+        messageAttachments.removeAll()
         messageRenderCache.removeAll()
         stopRevealTimer()
         revealIndex = nil
@@ -1349,16 +1411,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let imagePath = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains($0.pathExtension.lowercased()) })?.path
         let names = attachments.map { $0.lastPathComponent }
         let visible: String
-        if text.isEmpty {
-            visible = names.isEmpty ? "(attachments)" : "📎 " + names.joined(separator: ", ")
-        } else if names.isEmpty {
+        if names.isEmpty {
             visible = text
+        } else if text.isEmpty {
+            visible = ""
         } else {
-            visible = text + "\n📎 " + names.joined(separator: ", ")
+            visible = text
         }
-        let request = PendingRequest(query: query, userVisible: visible, imagePath: imagePath)
+        let attachmentPaths = attachments.map { $0.path }
+        let request = PendingRequest(query: query, userVisible: visible, imagePath: imagePath,
+                                     attachmentPaths: attachmentPaths)
 
+        let userIndex = conversation.count
         conversation.append(("user", request.userVisible))
+        if !attachmentPaths.isEmpty {
+            messageAttachments[userIndex] = attachmentPaths
+        }
         saveState()
         renderTranscript()
         inputField.stringValue = ""
@@ -2082,6 +2150,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         visibleAssistantText = ""
     }
 
+    private func isImageFile(_ path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "webp", "heic", "gif", "bmp", "tiff"].contains(ext)
+    }
+
+    private func loadLocalImage(_ path: String) -> NSImage? {
+        if let cached = localImageCache[path] { return cached }
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        localImageCache[path] = image
+        return image
+    }
+
+    private func scaledImage(_ image: NSImage, maxWidth: CGFloat, maxHeight: CGFloat) -> NSImage {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return image }
+        let scale = min(1.0, maxWidth / size.width, maxHeight / size.height)
+        if scale >= 0.999 { return image }
+        let target = NSSize(width: max(1, floor(size.width * scale)), height: max(1, floor(size.height * scale)))
+        let out = NSImage(size: target)
+        out.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: NSRect(origin: .zero, size: target), from: .zero, operation: .copy, fraction: 1)
+        out.unlockFocus()
+        return out
+    }
+
+    private func imageAttachmentString(_ image: NSImage, maxWidth: CGFloat, maxHeight: CGFloat,
+                                       linkURL: URL, alignment: NSTextAlignment) -> NSAttributedString {
+        let scaled = scaledImage(image, maxWidth: maxWidth, maxHeight: maxHeight)
+        let attachment = NSTextAttachment()
+        attachment.image = scaled
+        attachment.bounds = NSRect(x: 0, y: -3, width: scaled.size.width, height: scaled.size.height)
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        style.paragraphSpacing = 4
+        let out = NSMutableAttributedString(attachment: attachment)
+        out.addAttributes([
+            .link: linkURL,
+            .paragraphStyle: style
+        ], range: NSRange(location: 0, length: out.length))
+        return out
+    }
+
+    private func fetchRemoteImage(_ urlString: String) {
+        guard !remoteImageLoading.contains(urlString),
+              remoteImageCache[urlString] == nil,
+              !remoteImageFailed.contains(urlString),
+              let url = URL(string: urlString) else { return }
+        remoteImageLoading.insert(urlString)
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.remoteImageLoading.remove(urlString)
+                if let data = data, let image = NSImage(data: data) {
+                    self.remoteImageCache[urlString] = image
+                } else {
+                    self.remoteImageFailed.insert(urlString)
+                }
+                self.messageRenderCache.removeAll()
+                self.renderTranscript()
+            }
+        }.resume()
+    }
+
     private func renderTranscript() {
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -2098,11 +2230,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let isUser = role == "user"
                 let isPlaceholder = !isUser && text.isEmpty && isRunning && activeAssistantIndex == index
                 if !isUser && text.isEmpty && !isPlaceholder { continue }
+                let files = isUser ? (messageAttachments[index] ?? []) : []
+                let attachmentKey = files.joined(separator: "|")
                 if let cached = messageRenderCache[index],
                    cached.role == role,
                    cached.text == text,
                    cached.fontSize == fontSize,
-                   cached.placeholder == isPlaceholder {
+                   cached.placeholder == isPlaceholder,
+                   cached.attachmentKey == attachmentKey {
                     out.append(cached.attributed)
                     continue
                 }
@@ -2120,11 +2255,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         .foregroundColor: color,
                         .paragraphStyle: style
                     ]))
-                    block.append(NSAttributedString(string: text, attributes: [
-                        .font: bodyFont,
-                        .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: style
-                    ]))
+                    if !text.isEmpty {
+                        block.append(NSAttributedString(string: text, attributes: [
+                            .font: bodyFont,
+                            .foregroundColor: NSColor.labelColor,
+                            .paragraphStyle: style
+                        ]))
+                    }
+                    for path in files {
+                        let url = URL(fileURLWithPath: path)
+                        if isImageFile(path), let image = loadLocalImage(path) {
+                            block.append(NSAttributedString(string: "\n", attributes: [
+                                .font: bodyFont,
+                                .paragraphStyle: style
+                            ]))
+                            block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
+                                                                linkURL: url, alignment: .right))
+                        } else {
+                            block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)", attributes: [
+                                .font: bodyFont,
+                                .foregroundColor: NSColor.linkColor,
+                                .link: url,
+                                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                .paragraphStyle: style
+                            ]))
+                        }
+                    }
                 } else if isPlaceholder {
                     let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
                     block.append(NSAttributedString(string: "Replying…", attributes: [
@@ -2144,7 +2300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     .font: bodyFont,
                     .paragraphStyle: style
                 ]))
-                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, block)
+                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, block)
                 out.append(block)
             }
         }
@@ -2271,13 +2427,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         regex(pattern, color: keywordColor)
     }
 
+    private func extractMarkdownImages(_ text: String) -> (String, [(token: String, alt: String, target: String)]) {
+        let pattern = #"!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return (text, []) }
+        var inFence = false
+        var outLines: [String] = []
+        var images: [(token: String, alt: String, target: String)] = []
+        let prefix = "HBIMGTOKEN" + UUID().uuidString.prefix(6) + "-"
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+                outLines.append(line)
+                continue
+            }
+            if inFence {
+                outLines.append(line)
+                continue
+            }
+            let ns = line as NSString
+            let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
+            if matches.isEmpty {
+                outLines.append(line)
+                continue
+            }
+            let mutable = NSMutableString(string: line)
+            for match in matches.reversed() {
+                let alt = match.numberOfRanges > 1 ? ns.substring(with: match.range(at: 1)) : ""
+                let target = match.numberOfRanges > 2 ? ns.substring(with: match.range(at: 2)) : ""
+                guard !target.isEmpty else { continue }
+                let token = prefix + String(images.count)
+                images.append((token, alt, target))
+                mutable.replaceCharacters(in: match.range, with: token)
+            }
+            outLines.append(mutable as String)
+        }
+        return (outLines.joined(separator: "\n"), images)
+    }
+
+    private func renderMarkdownImage(alt: String, target: String, bodyFont: NSFont, alignment: NSTextAlignment) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        style.paragraphSpacing = 4
+        if target.hasPrefix("http://") || target.hasPrefix("https://") {
+            if let image = remoteImageCache[target], let url = URL(string: target) {
+                return imageAttachmentString(image, maxWidth: 340, maxHeight: 260, linkURL: url, alignment: alignment)
+            }
+            if !remoteImageFailed.contains(target) { fetchRemoteImage(target) }
+            let label = alt.isEmpty ? target : alt
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: bodyFont,
+                .foregroundColor: NSColor.linkColor,
+                .paragraphStyle: style
+            ]
+            if let url = URL(string: target) { attrs[.link] = url }
+            return NSAttributedString(string: "🖼 \(label)", attributes: attrs)
+        }
+        var path = target
+        if let decoded = target.removingPercentEncoding, decoded.hasPrefix("/") || decoded.hasPrefix("~") {
+            path = decoded
+        }
+        if path.hasPrefix("file://"), let url = URL(string: path) {
+            path = url.path
+        }
+        if path.hasPrefix("~") {
+            path = (path as NSString).expandingTildeInPath
+        }
+        if let image = loadLocalImage(path) {
+            return imageAttachmentString(image, maxWidth: 340, maxHeight: 260,
+                                         linkURL: URL(fileURLWithPath: path), alignment: alignment)
+        }
+        let label = alt.isEmpty ? target : alt
+        return NSAttributedString(string: "🖼 \(label)", attributes: [
+            .font: bodyFont,
+            .foregroundColor: NSColor.linkColor,
+            .link: URL(fileURLWithPath: path),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .paragraphStyle: style
+        ])
+    }
+
     private func renderMarkdown(_ text: String, bodyFont: NSFont, alignment: NSTextAlignment = .left) -> NSAttributedString {
         guard !text.isEmpty else { return NSAttributedString() }
+        let extracted = extractMarkdownImages(text)
+        let markdownText = extracted.0
+        let imageTokens = extracted.1
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        guard let parsed = try? NSMutableAttributedString(markdown: text, options: options, baseURL: nil) else {
+        guard let parsed = try? NSMutableAttributedString(markdown: markdownText, options: options, baseURL: nil) else {
             return NSAttributedString(string: text, attributes: [
                 .font: bodyFont,
                 .foregroundColor: NSColor.labelColor
@@ -2544,6 +2783,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             rebuilt.append(parsed.attributedSubstring(from: range))
             i += 1
         }
+        if !imageTokens.isEmpty {
+            for image in imageTokens {
+                let tokenRange = (rebuilt.string as NSString).range(of: image.token)
+                if tokenRange.location != NSNotFound {
+                    let rendered = renderMarkdownImage(alt: image.alt, target: image.target,
+                                                       bodyFont: bodyFont, alignment: alignment)
+                    rebuilt.replaceCharacters(in: tokenRange, with: rendered)
+                }
+            }
+        }
         return rebuilt
     }
 
@@ -2559,16 +2808,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func showImagePreview(image: NSImage, title: String) {
+        if let old = imagePreviewPanel { old.close() }
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let maxW = min(1100, screen.width * 0.85)
+        let maxH = min(800, screen.height * 0.85)
+        let size = image.size
+        let scale = min(maxW / max(1, size.width), maxH / max(1, size.height), 1.5)
+        let width = max(220, size.width * scale)
+        let height = max(160, size.height * scale)
+        let preview = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
+        preview.title = title
+        preview.isFloatingPanel = true
+        preview.level = .floating
+        let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        imageView.image = image
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.autoresizingMask = [.width, .height]
+        preview.contentView = imageView
+        preview.center()
+        preview.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        imagePreviewPanel = preview
+    }
+
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        var resolved: URL?
         if let url = link as? URL {
+            resolved = url
+        } else if let text = link as? String {
+            if text.hasPrefix("file://") {
+                resolved = URL(string: text)
+            } else if text.hasPrefix("/") || text.hasPrefix("~") {
+                resolved = URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
+            } else {
+                resolved = URL(string: text)
+            }
+        }
+        guard let url = resolved else { return false }
+        if url.isFileURL {
+            let path = url.path
+            if isImageFile(path), let image = loadLocalImage(path) {
+                showImagePreview(image: image, title: url.lastPathComponent)
+                return true
+            }
+            if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.open(url)
+                return true
+            }
+            return false
+        }
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            if let image = remoteImageCache[url.absoluteString] {
+                showImagePreview(image: image, title: url.lastPathComponent)
+                return true
+            }
             NSWorkspace.shared.open(url)
             return true
         }
-        if let text = link as? String, let url = URL(string: text) {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        return false
+        NSWorkspace.shared.open(url)
+        return true
     }
 
     // MARK: - Notifications
