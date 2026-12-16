@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon
 import UserNotifications
+import ServiceManagement
 import UniformTypeIdentifiers
 
 final class HermesPanel: NSPanel {
@@ -29,6 +30,35 @@ struct PendingRequest {
 
 enum RunState {
     case idle, running, done, stopped, failed
+}
+
+final class DropBackgroundView: NSVisualEffectView {
+    var onFilesDropped: (([URL]) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else { return false }
+        let files = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !files.isEmpty else { return false }
+        onFilesDropped?(files)
+        return true
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -69,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var interruptedRequest = false
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
+    private var inputHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
     private var visibleAssistantText = ""
@@ -248,7 +279,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
 
-        let background = NSVisualEffectView()
+        let background = DropBackgroundView()
+        background.onFilesDropped = { [weak self] urls in
+            self?.attachFiles(urls)
+            if let self { self.panel.makeFirstResponder(self.inputField) }
+        }
         background.material = .popover
         background.blendingMode = .behindWindow
         background.state = .active
@@ -362,6 +397,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputField.font = NSFont.systemFont(ofSize: fontSize)
         inputField.focusRingType = .none
         inputField.bezelStyle = .roundedBezel
+        inputField.usesSingleLineMode = false
+        inputField.maximumNumberOfLines = 5
+        inputField.lineBreakMode = .byWordWrapping
+        inputField.cell?.wraps = true
+        inputField.cell?.isScrollable = false
         inputField.delegate = self
         inputField.translatesAutoresizingMaskIntoConstraints = false
 
@@ -403,8 +443,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             inputStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 12),
             inputStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -12),
             inputStack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
-            inputStack.heightAnchor.constraint(equalToConstant: 32)
+            inputField.heightAnchor.constraint(equalTo: inputStack.heightAnchor, constant: -2)
         ])
+        inputHeight = inputStack.heightAnchor.constraint(equalToConstant: 32)
+        inputHeight.isActive = true
         suggestionHeight = suggestionsScroll.heightAnchor.constraint(equalToConstant: 0)
         suggestionHeight.isActive = true
 
@@ -441,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             table.rowHeight = max(36, fontSize * 2.2)
             table.reloadData()
         }
+        updateInputHeight()
         renderTranscript()
     }
 
@@ -474,6 +517,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.interruptCurrentRequest()
                 return nil
             }
+            if event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "v",
+               self?.panel.isVisible == true,
+               self?.panel.isKeyWindow == true {
+                let pb = NSPasteboard.general
+                if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+                    self?.attachFiles(urls)
+                    return nil
+                }
+                if let image = self?.saveClipboardImage() {
+                    self?.attachFiles([image])
+                    return nil
+                }
+            }
             return event
         }
     }
@@ -501,6 +558,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             menu.addItem(makeMenuItem(panel.isVisible ? "Hide" : "Show", #selector(toggleFromMenu)))
             menu.addItem(makeMenuItem("Choose Icon…", #selector(chooseIcon)))
             menu.addItem(makeMenuItem("Reset Icon", #selector(resetIcon)))
+            let loginItem = makeMenuItem("Launch at Login", #selector(toggleLaunchAtLogin))
+            loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
+            menu.addItem(loginItem)
             menu.addItem(NSMenuItem.separator())
             menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
             statusItem.menu = menu
@@ -521,6 +581,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     @objc private func toggleFromMenu() { togglePanel() }
+
+    private func isLaunchAtLoginEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        if #available(macOS 13.0, *) {
+            let service = SMAppService.mainApp
+            do {
+                if service.status == .enabled {
+                    try service.unregister()
+                    statusLabel.stringValue = "Launch at Login disabled"
+                } else {
+                    try service.register()
+                    statusLabel.stringValue = "Launch at Login enabled"
+                }
+            } catch {
+                statusLabel.stringValue = "Login item: \(error.localizedDescription)"
+            }
+        } else {
+            statusLabel.stringValue = "Launch at Login requires macOS 13+"
+        }
+    }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
     @objc private func chooseIcon() {
@@ -697,6 +783,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard suggestionsVisible, selectedSuggestion >= 0, selectedSuggestion < filteredCommands.count else { return }
         let cmd = filteredCommands[selectedSuggestion]
         inputField.stringValue = "/" + cmd.name + " "
+        updateInputHeight()
         hideSuggestions()
         panel.makeFirstResponder(inputField)
         if let editor = inputField.currentEditor() {
@@ -776,6 +863,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func controlTextDidChange(_ obj: Notification) {
         updateSuggestions()
+        updateInputHeight()
+    }
+
+    private func updateInputHeight() {
+        guard inputHeight != nil, inputField != nil else { return }
+        let width = max(120, inputField.bounds.width - 8)
+        let sample = inputField.stringValue.isEmpty ? " " : inputField.stringValue
+        let rect = (sample as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: inputField.font ?? NSFont.systemFont(ofSize: fontSize)]
+        )
+        let target = min(120, max(32, ceil(rect.height) + 12))
+        if abs(inputHeight.constant - target) > 0.5 {
+            inputHeight.constant = target
+        }
     }
 
     // MARK: - Actions
@@ -814,6 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.stringValue = "New chat"
         renderTranscript()
         inputField.stringValue = ""
+        updateInputHeight()
         hideSuggestions()
         saveState()
         panel.makeFirstResponder(inputField)
@@ -824,12 +928,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         open.canChooseFiles = true
         open.canChooseDirectories = false
         open.allowsMultipleSelection = true
-        open.message = "Choose files to send to Hermes"
+        open.message = "Choose files, images, audio or video to send to Hermes"
         if open.runModal() == .OK {
-            attachments.append(contentsOf: open.urls)
-            updateAttachmentLabel()
+            attachFiles(open.urls)
         }
         panel.makeFirstResponder(inputField)
+    }
+
+    private func attachFiles(_ urls: [URL]) {
+        for url in urls where FileManager.default.fileExists(atPath: url.path) {
+            if !attachments.contains(url) {
+                attachments.append(url)
+            }
+        }
+        updateAttachmentLabel()
+        panel.makeFirstResponder(inputField)
+    }
+
+    private func saveClipboardImage() -> URL? {
+        let pb = NSPasteboard.general
+        var pngData: Data?
+        if let data = pb.data(forType: .png) {
+            pngData = data
+        } else if let tiff = pb.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) {
+            pngData = rep.representation(using: .png, properties: [:])
+        } else if let image = NSImage(pasteboard: pb), let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+            pngData = rep.representation(using: .png, properties: [:])
+        }
+        guard let data = pngData else { return nil }
+        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("pasted-\(UUID().uuidString.prefix(8)).png")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     private func updateAttachmentLabel() {
@@ -862,13 +997,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if !attachments.isEmpty {
             query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
-        let imagePath = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic"].contains($0.pathExtension.lowercased()) })?.path
-        let request = PendingRequest(query: query, userVisible: text.isEmpty ? "(attachments)" : text, imagePath: imagePath)
+        let imagePath = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains($0.pathExtension.lowercased()) })?.path
+        let names = attachments.map { $0.lastPathComponent }
+        let visible: String
+        if text.isEmpty {
+            visible = names.isEmpty ? "(attachments)" : "📎 " + names.joined(separator: ", ")
+        } else if names.isEmpty {
+            visible = text
+        } else {
+            visible = text + "\n📎 " + names.joined(separator: ", ")
+        }
+        let request = PendingRequest(query: query, userVisible: visible, imagePath: imagePath)
 
         conversation.append(("user", request.userVisible))
         saveState()
         renderTranscript()
         inputField.stringValue = ""
+        updateInputHeight()
         attachments.removeAll()
         updateAttachmentLabel()
         hideSuggestions()
@@ -1703,6 +1848,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if let event = NSApp.currentEvent,
+               !event.modifierFlags.intersection([.shift, .option]).isEmpty {
+                textView.insertText("\n", replacementRange: textView.selectedRange())
+                return true
+            }
             sendMessage()
             return true
         }

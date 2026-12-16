@@ -22,6 +22,9 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - While a turn is running, the left assistant area shows `Replying…`; the `Hermes` label appears once text arrives.
 - Code blocks get syntax highlighting (keywords, strings, comments, numbers) for common languages; headings, inline code and links are colored.
 - Replies reveal progressively instead of appearing all at once, even when the CLI returns the final text in one burst.
+- Multiline input: `Shift+Enter` or `Option+Enter` inserts a newline; `Enter` sends.
+- Multimedia input: attach arbitrary files; paste images/screenshots with `Cmd+V`; drag files onto the window; images are passed to Hermes as image inputs.
+- Right-click menu → `Launch at Login` toggles auto-start.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements
