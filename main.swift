@@ -16,6 +16,11 @@ struct SlashCommand: Decodable {
     let aliases: [String]
 }
 
+struct PersistedState: Codable {
+    let sessionID: String?
+    let conversation: [[String]]
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -73,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             fontSize = min(max(CGFloat(saved), 11), 20)
         }
         loadSlashCommands()
+        loadState()
         buildStatusItem()
         buildPanel()
         registerHotKey()
@@ -89,11 +95,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     // MARK: - UI
 
-    private var customIconURL: URL {
+    private var appSupportDirectory: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HermesBar", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("icon.png")
+        return dir
+    }
+
+    private var customIconURL: URL { appSupportDirectory.appendingPathComponent("icon.png") }
+    private var stateURL: URL { appSupportDirectory.appendingPathComponent("state.json") }
+
+    private func loadState() {
+        guard let data = try? Data(contentsOf: stateURL),
+              let state = try? JSONDecoder().decode(PersistedState.self, from: data) else { return }
+        sessionID = state.sessionID
+        conversation = state.conversation.compactMap { pair in
+            guard pair.count == 2 else { return nil }
+            return (pair[0], pair[1])
+        }
+    }
+
+    private func saveState() {
+        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] })
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        try? data.write(to: stateURL, options: .atomic)
     }
 
     private func applyStatusIcon() {
@@ -469,6 +494,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         restorePreviousApp()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        saveState()
+    }
+
     // MARK: - Slash commands
 
     private func loadSlashCommands() {
@@ -612,6 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         renderTranscript()
         inputField.stringValue = ""
         hideSuggestions()
+        saveState()
         panel.makeFirstResponder(inputField)
     }
 
@@ -653,6 +683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         conversation.append(("user", userVisible))
         conversation.append(("assistant", ""))
         assistantText = ""
+        saveState()
         renderTranscript()
         inputField.stringValue = ""
         hideSuggestions()
@@ -786,6 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 assistantText = final
             }
             updateAssistantMessage()
+            saveState()
             if let error = obj["error"] as? String, !error.isEmpty {
                 statusLabel.stringValue = "Error: \(error)"
             }

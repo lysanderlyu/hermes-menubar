@@ -6,6 +6,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 
 - Menu-bar icon defaults to a monochrome chat-bubbles template; right-click → `Choose Icon…` to pick any image, or `Reset Icon` to restore the default.
 - Restores the active input method when the panel opens.
+- Current conversation and session ID persist across app restarts; `New chat` clears the saved session.
 - Custom app icon (`AppIcon.icns`).
 - Adjustable chat font size with `A-` / `A+` in the header (persisted).
 - Slash-command completion: type `/` to see all CLI commands; filter by typing; use ↑/↓ and Enter/Tab or click to complete.
