@@ -581,10 +581,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.panel.makeFirstResponder(self.inputField)
-            if let editor = self.inputField.currentEditor() {
-                let end = (self.inputField.stringValue as NSString).length
-                editor.selectedRange = NSRange(location: end, length: 0)
+            if self.inputField.currentEditor() == nil {
+                self.panel.makeFirstResponder(self.inputField)
+                if let editor = self.inputField.currentEditor() {
+                    let end = (self.inputField.stringValue as NSString).length
+                    editor.selectedRange = NSRange(location: end, length: 0)
+                }
             }
             self.restoreInputSource()
         }
@@ -593,8 +595,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private var isComposingInline: Bool {
+        (inputField.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+    }
+
     private func restoreInputSource() {
-        guard let source = inputSourceToRestore else { return }
+        guard let source = inputSourceToRestore, !isComposingInline else { return }
         TISSelectInputSource(source)
     }
 
@@ -613,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if inputField.isEnabled {
+        if inputField.isEnabled && inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
         restoreInputSource()
@@ -1538,7 +1544,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachButton.isEnabled = true
         clearButton.isEnabled = !running
         newSessionButton.isEnabled = !running
-        if !running { panel.makeFirstResponder(inputField) }
+        if !running && panel.isKeyWindow && inputField.currentEditor() == nil {
+            panel.makeFirstResponder(inputField)
+        }
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
