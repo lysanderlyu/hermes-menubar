@@ -32,7 +32,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Queued messages and the current input draft survive app restarts; restored queued messages resume after launch.
 - Shortcuts: `Cmd+K` clear transcript, `Cmd+N` new chat, `Cmd+Shift+C` copy last reply, `Backspace` on empty input removes the last attachment.
 - Parallel chats: `New chat` / `Cmd+N` adds a new chat (up to 9, keeping existing ones); top tabs (Ghostty-style, title from first message) show and switch chats; `Ctrl+1` … `Ctrl+9` switches chats; `Ctrl+Shift+←/→` cycles chats; each chat keeps its own session, history, draft and queue, and runs continue in the background.
-- Images: sent image attachments show as thumbnails; Markdown `![alt](path-or-url)` renders inline; clicking an image opens an in-app preview (Esc closes). Non-image attachments and local file links are clickable and open with the default macOS app.
+- Images: sent image attachments show as thumbnails; Markdown `![alt](path-or-url)` and Hermes `MEDIA:/path` lines render inline; clicking an image opens an in-app preview (Esc closes). Non-image attachments and local file links are clickable and open with the default macOS app; text documents (`.txt`, `.md`, `.log`, code, etc.) show a compact 4-line preview inside the bubble.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements

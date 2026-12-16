@@ -2547,6 +2547,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         visibleAssistantText = ""
     }
 
+    private func normalizedLocalPath(_ path: String) -> String? {
+        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("http://") || p.hasPrefix("https://") { return nil }
+        if p.hasPrefix("file://"), let url = URL(string: p) { p = url.path }
+        if p.hasPrefix("~") { p = (p as NSString).expandingTildeInPath }
+        return p
+    }
+
+    private func isTextDocument(_ path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return ["txt", "md", "markdown", "log", "json", "jsonl", "yaml", "yml", "toml",
+                "ini", "conf", "cfg", "csv", "tsv", "xml", "html", "htm", "css", "js", "ts",
+                "py", "c", "h", "cpp", "hpp", "swift", "sh", "bash", "zsh", "sql", "rst",
+                "tex", "plist", "env"].contains(ext)
+    }
+
+    private func textDocumentPreview(_ path: String, maxLines: Int = 4, maxChars: Int = 240) -> String? {
+        guard let local = normalizedLocalPath(path), isTextDocument(local) else { return nil }
+        guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: local)) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 16384), !data.isEmpty else { return nil }
+        var text: String?
+        if let utf8 = String(data: data, encoding: .utf8) {
+            text = utf8
+        } else if data.contains(0), let utf16 = String(data: data, encoding: .utf16) {
+            text = utf16
+        } else {
+            text = String(decoding: data, as: UTF8.self)
+        }
+        guard var body = text else { return nil }
+        if body.hasPrefix("\u{FEFF}") { body.removeFirst() }
+        body = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var lines = body.components(separatedBy: "\n")
+        var truncated = false
+        if lines.count > maxLines {
+            lines = Array(lines.prefix(maxLines))
+            truncated = true
+        }
+        var preview = lines.map { $0.replacingOccurrences(of: "\t", with: "    ").trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+        if preview.count > maxChars {
+            preview = String(preview.prefix(maxChars))
+            truncated = true
+        }
+        if truncated { preview += " …" }
+        return preview.isEmpty ? "(empty file)" : preview
+    }
+
     private func isImageFile(_ path: String) -> Bool {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
         return ["png", "jpg", "jpeg", "webp", "heic", "gif", "bmp", "tiff"].contains(ext)
@@ -2695,6 +2743,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             ]))
                             block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
                                                                 linkURL: url, alignment: .right))
+                        } else if let preview = textDocumentPreview(path) {
+                            let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+                            block.append(NSAttributedString(string: "\n📄 \(url.lastPathComponent) · text preview\n", attributes: [
+                                .font: labelFont,
+                                .foregroundColor: NSColor.white.withAlphaComponent(0.82),
+                                .link: url,
+                                .paragraphStyle: style
+                            ]))
+                            block.append(NSAttributedString(string: preview, attributes: [
+                                .font: mono,
+                                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+                                .link: url,
+                                .paragraphStyle: style
+                            ]))
                         } else {
                             block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)", attributes: [
                                 .font: bodyFont,
@@ -2984,9 +3046,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if out.length > 0 && !out.string.hasSuffix("\n") {
                     out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
                 }
-                out.append(renderMarkdownImage(alt: "", target: segment.content, bodyFont: bodyFont,
-                                               alignment: style.alignment, maxWidth: max(80, maxImageWidth),
-                                               headIndent: style.headIndent, tailIndent: style.tailIndent))
+                if let local = normalizedLocalPath(segment.content),
+                   let preview = textDocumentPreview(local) {
+                    let url = URL(fileURLWithPath: local)
+                    let nameFont = NSFont.systemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .semibold)
+                    let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+                    out.append(NSAttributedString(string: "📄 \(url.lastPathComponent) · text preview\n", attributes: [
+                        .font: nameFont,
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .link: url,
+                        .paragraphStyle: style
+                    ]))
+                    out.append(NSAttributedString(string: preview, attributes: [
+                        .font: mono,
+                        .foregroundColor: NSColor.labelColor,
+                        .link: url,
+                        .paragraphStyle: style
+                    ]))
+                } else {
+                    out.append(renderMarkdownImage(alt: "", target: segment.content, bodyFont: bodyFont,
+                                                   alignment: style.alignment, maxWidth: max(80, maxImageWidth),
+                                                   headIndent: style.headIndent, tailIndent: style.tailIndent))
+                }
                 out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
             } else {
                 let cleaned = segment.content.trimmingCharacters(in: .newlines)
