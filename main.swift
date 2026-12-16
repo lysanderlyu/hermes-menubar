@@ -1145,6 +1145,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         applyFonts()
     }
 
+    private func applySyntaxHighlighting(to attr: NSMutableAttributedString, range: NSRange, language: String?) {
+        guard range.length > 0, range.location + range.length <= attr.length else { return }
+        let full = attr.string
+        let lang = (language ?? "").lowercased()
+        var masked = [Bool](repeating: false, count: range.length)
+
+        let commentColor = NSColor.secondaryLabelColor
+        let stringColor = NSColor.systemRed
+        let keywordColor = NSColor.systemPurple
+        let numberColor = NSColor.systemBlue
+        let typeColor = NSColor.systemTeal
+        let keyColor = NSColor.systemBlue
+
+        func intersectsMask(_ r: NSRange) -> Bool {
+            let lo = max(r.location, range.location)
+            let hi = min(r.location + r.length, range.location + range.length)
+            guard lo < hi else { return true }
+            for i in (lo - range.location)..<(hi - range.location) where masked[i] { return true }
+            return false
+        }
+        func mark(_ r: NSRange) {
+            let lo = max(r.location, range.location)
+            let hi = min(r.location + r.length, range.location + range.length)
+            guard lo < hi else { return }
+            for i in (lo - range.location)..<(hi - range.location) { masked[i] = true }
+        }
+        func paint(_ r: NSRange, _ color: NSColor, mask: Bool = true) {
+            guard r.location != NSNotFound, r.length > 0, !intersectsMask(r) else { return }
+            attr.addAttribute(.foregroundColor, value: color, range: r)
+            if mask { mark(r) }
+        }
+        func regex(_ pattern: String, options: NSRegularExpression.Options = [], color: NSColor, group: Int = 0) {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+            for m in re.matches(in: full, options: [], range: range) {
+                let r = m.range(at: group)
+                if r.location == NSNotFound || r.length == 0 { continue }
+                paint(r, color)
+            }
+        }
+
+        let isJSON = lang == "json" || lang == "jsonc"
+        let isHTML = lang == "html" || lang == "xml" || lang == "svg"
+        let isPython = ["python", "py", "python3"].contains(lang)
+        let isShell = ["bash", "sh", "zsh", "shell", "console"].contains(lang)
+        let isSQL = lang == "sql"
+
+        if isHTML {
+            regex(#"<!--[\s\S]*?-->"#, options: .dotMatchesLineSeparators, color: commentColor)
+            regex(#"</?[A-Za-z][^>]*>"#, color: keywordColor)
+        } else if isPython {
+            regex(#"#[^\n]*"#, color: commentColor)
+            regex(#""{3}[\s\S]*?"{3}|'{3}[\s\S]*?'{3}"#, options: .dotMatchesLineSeparators, color: stringColor)
+            regex(#""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"#, color: stringColor)
+            regex(#"@[A-Za-z_][A-Za-z0-9_.]*"#, color: typeColor)
+        } else if isShell {
+            regex(#"#[^\n]*"#, color: commentColor)
+            regex(#""(?:[^"\\]|\\.)*"|'[^']*'"#, color: stringColor)
+            regex(#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"#, color: typeColor)
+        } else {
+            regex(#"//[^\n]*"#, color: commentColor)
+            regex(#"/\*[\s\S]*?\*/"#, options: .dotMatchesLineSeparators, color: commentColor)
+            if isSQL { regex(#"--[^\n]*"#, color: commentColor) }
+            if isJSON {
+                regex(#""(?:[^"\\\n]|\\.)*"(?=\s*:)"#, color: keyColor)
+                regex(#""(?:[^"\\\n]|\\.)*""#, color: stringColor)
+            } else {
+                regex(#""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"#, color: stringColor)
+            }
+        }
+
+        regex(#"\b(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?)\b"#, color: numberColor)
+
+        var keywords: [String] = [
+            "if", "else", "for", "while", "return", "break", "continue", "switch", "case", "default",
+            "do", "try", "catch", "throw", "class", "struct", "enum", "func", "function", "var", "let",
+            "const", "true", "false", "nil", "null", "import", "from", "in", "as", "is", "public",
+            "private", "protected", "static", "void", "int", "float", "double", "bool", "string",
+            "new", "delete", "async", "await", "yield", "lambda", "pass", "None", "True", "False",
+            "self", "this", "super", "extends", "implements", "interface", "type", "export", "package",
+            "def", "elif", "except", "finally", "raise", "with", "assert", "global", "nonlocal",
+            "and", "or", "not", "sizeof", "typedef", "include", "define", "namespace", "using",
+            "template", "auto", "extern", "inline", "volatile", "goto", "union", "unsigned", "signed",
+            "long", "short", "char", "like", "where", "select", "insert", "update", "create", "table",
+            "join", "limit", "offset", "protocol", "extension", "guard", "defer", "mutating", "override",
+            "weak", "unowned", "some", "any", "actor", "typealias", "associatedtype", "fileprivate",
+            "internal", "open", "final", "inout", "throws", "rethrows", "repeat", "fallthrough",
+            "subscript", "required", "lazy", "indirect"
+        ]
+        if isSQL {
+            keywords += ["SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE",
+                         "JOIN", "ON", "LIMIT", "OFFSET", "GROUP", "BY", "ORDER", "AND", "OR", "NULL"]
+        }
+        let unique = Set(keywords)
+        let pattern = #"\b(?:"# + unique.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + #")\b"#
+        regex(pattern, color: keywordColor)
+    }
+
     private func renderMarkdown(_ text: String, bodyFont: NSFont, alignment: NSTextAlignment = .left) -> NSAttributedString {
         guard !text.isEmpty else { return NSAttributedString() }
         let options = AttributedString.MarkdownParsingOptions(
@@ -1170,6 +1267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ], range: full)
 
         let paragraphKey = NSAttributedString.Key("NSPresentationIntent")
+        var codeBlocks: [(range: NSRange, language: String?)] = []
         parsed.enumerateAttributes(in: full) { attrs, range, _ in
             if let intent = attrs[paragraphKey] as? PresentationIntent {
                 for component in intent.components {
@@ -1180,9 +1278,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let size = bodyFont.pointSize + offsets[min(max(level - 1, 0), offsets.count - 1)]
                         parsed.addAttributes([
                             .font: NSFont.systemFont(ofSize: size, weight: .bold),
-                            .foregroundColor: NSColor.labelColor
+                            .foregroundColor: NSColor.systemBlue
                         ], range: range)
                     } else if kind.hasPrefix("codeBlock") {
+                        var language: String?
+                        if case .codeBlock(let hint) = component.kind {
+                            language = hint?.lowercased()
+                        }
+                        codeBlocks.append((range, language))
                         let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                         let p = NSMutableParagraphStyle()
                         p.alignment = .left
@@ -1240,6 +1343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if inline.contains(.code) {
                     font = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                     parsed.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.08), range: range)
+                    parsed.addAttribute(.foregroundColor, value: NSColor.systemPink, range: range)
                 }
                 if inline.contains(.strikethrough) {
                     parsed.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
@@ -1252,6 +1356,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     .underlineStyle: NSUnderlineStyle.single.rawValue
                 ], range: range)
             }
+        }
+
+        for block in codeBlocks {
+            applySyntaxHighlighting(to: parsed, range: block.range, language: block.language)
         }
 
         // AttributedString(markdown:) keeps block structure only in
