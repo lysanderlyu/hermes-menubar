@@ -274,7 +274,8 @@ final class ClickableTextView: NSTextView {
             guard let rect = bubbleRect(for: bubble, layoutManager: lm) else { continue }
             let color: NSColor
             if bubble.isUser {
-                color = NSColor.controlAccentColor.withAlphaComponent(0.95)
+                color = (NSColor.controlAccentColor.blended(withFraction: 0.30, of: .white) ?? NSColor.controlAccentColor)
+                    .withAlphaComponent(0.93)
             } else if bubble.isPlaceholder {
                 color = NSColor.labelColor.withAlphaComponent(0.045)
             } else {
