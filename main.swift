@@ -1347,6 +1347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if event.modifierFlags.contains(.command),
                self?.panel.isVisible == true {
                 let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+                if let number = Int(key), number >= 1, number <= 9 {
+                    if let self, number - 1 < self.sessions.count {
+                        self.switchToSession(number - 1)
+                    }
+                    return nil
+                }
                 if key == "k", self?.isRunning == false {
                     self?.clearTranscript()
                     return nil
