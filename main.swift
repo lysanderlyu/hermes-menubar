@@ -968,7 +968,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let baseStyle = NSMutableParagraphStyle()
         baseStyle.alignment = alignment
         baseStyle.lineSpacing = 2
-        baseStyle.paragraphSpacing = 4
+        baseStyle.paragraphSpacing = 8
         baseStyle.lineBreakMode = .byWordWrapping
         parsed.addAttributes([
             .font: bodyFont,
@@ -1004,6 +1004,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                         p.headIndent = 18
                         p.firstLineHeadIndent = 6
+                        p.paragraphSpacing = 2
                         parsed.addAttribute(.paragraphStyle, value: p, range: range)
                     }
                 }
@@ -1032,7 +1033,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 ], range: range)
             }
         }
-        return parsed
+
+        // AttributedString(markdown:) keeps block structure only in
+        // NSPresentationIntent and drops the newlines between blocks, so
+        // paragraphs/headings/list items would all run together on one line.
+        // Rebuild the string and re-insert the breaks plus list markers.
+        let rebuilt = NSMutableAttributedString()
+        var lastBlock: Int?
+        parsed.enumerateAttributes(in: full) { attrs, range, _ in
+            let intent = attrs[paragraphKey] as? PresentationIntent
+            let comps = intent?.components ?? []
+            let block = comps.first?.identity.hashValue
+            if let block, block != lastBlock {
+                if rebuilt.length > 0 && !rebuilt.string.hasSuffix("\n") {
+                    rebuilt.append(NSAttributedString(string: "\n", attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: baseStyle
+                    ]))
+                }
+                lastBlock = block
+                let isListItem = comps.contains {
+                    if case .listItem = $0.kind { return true } else { return false }
+                }
+                if isListItem {
+                    let style = (attrs[.paragraphStyle] as? NSParagraphStyle) ?? baseStyle
+                    var marker = "• "
+                    if let item = comps.first(where: {
+                        if case .listItem = $0.kind { return true } else { return false }
+                    }), case .listItem(let ordinal) = item.kind,
+                       comps.contains(where: {
+                           if case .orderedList = $0.kind { return true } else { return false }
+                       }) {
+                        marker = "\(ordinal). "
+                    }
+                    rebuilt.append(NSAttributedString(string: marker, attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .paragraphStyle: style
+                    ]))
+                }
+            }
+            rebuilt.append(parsed.attributedSubstring(from: range))
+        }
+        return rebuilt
     }
 
     private func setRunning(_ running: Bool) {
