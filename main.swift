@@ -997,6 +997,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             if event.modifierFlags.contains(.control),
+               event.modifierFlags.contains(.shift),
+               let self, self.sessions.count > 1 {
+                if event.keyCode == 123 {
+                    self.switchToSession((self.currentIndex - 1 + self.sessions.count) % self.sessions.count)
+                    return nil
+                }
+                if event.keyCode == 124 {
+                    self.switchToSession((self.currentIndex + 1) % self.sessions.count)
+                    return nil
+                }
+            }
+            if event.modifierFlags.contains(.control),
                let key = event.charactersIgnoringModifiers,
                let number = Int(key), number >= 1, number <= 9,
                let self, number - 1 < self.sessions.count {
