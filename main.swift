@@ -129,6 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             guard pair.count == 2 else { return nil }
             return (pair[0], pair[1])
         }
+        if let last = conversation.last, last.0 == "assistant",
+           last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // A previous reply was interrupted; resume may be stuck in "running" state.
+            sessionID = nil
+        }
     }
 
     private func saveState() {
@@ -560,6 +565,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if isRunning {
+            process?.terminate()
+            sessionID = nil
+        }
         saveState()
         savePanelFrame()
     }
