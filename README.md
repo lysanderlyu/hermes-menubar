@@ -1,0 +1,56 @@
+# HermesBar
+
+Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electron.
+
+## Features
+
+- Menu-bar icon; click to show/hide.
+- Global hotkey `Ctrl+Option+Space` from any app; `Esc` hides the panel.
+- Text input, streaming replies, and persistent session context (`--resume`).
+- Attach files with the paperclip button; a single image is passed via `--image`.
+- Right-click the menu-bar icon to quit.
+
+## Requirements
+
+- macOS 13+
+- Xcode Command Line Tools (`xcode-select --install`)
+- Hermes Agent installed with `~/.hermes/hermes-agent/.hermes/bin/hermes` (or `hermes` in `PATH`; override with `HERMES_BIN`)
+
+## Install
+
+```bash
+git clone https://github.com/lysanderlyu/hermes-menubar.git
+cd hermes-menubar
+./install.sh
+```
+
+Or one command without cloning first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lysanderlyu/hermes-menubar/main/install.sh | bash
+```
+
+The app is installed to `~/Applications/HermesBar.app` and launched. Re-run `./install.sh` to update.
+
+## Usage
+
+| Action | Shortcut |
+|---|---|
+| Show / hide panel | `Ctrl+Option+Space` |
+| Hide panel | `Esc` |
+| Send | `Enter` |
+| New session | `新会话` button |
+| Attach files | Paperclip button |
+
+## Notes
+
+- Each message runs `hermes chat --format stream-json --source cli` and resumes the stored session ID.
+- Non-interactive Hermes sessions may not have a TTY for approval prompts; avoid prompt-requiring dangerous commands or use Hermes normally for those.
+- To start HermesBar at login, add `~/Applications/HermesBar.app` in System Settings → General → Login Items (or create a LaunchAgent).
+- The shortcut is currently fixed in `main.swift` (`registerHotKey`).
+
+## Uninstall
+
+```bash
+rm -rf ~/Applications/HermesBar.app
+```

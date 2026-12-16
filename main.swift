@@ -1,0 +1,520 @@
+import Cocoa
+import Carbon
+
+final class HermesPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate {
+    private var statusItem: NSStatusItem!
+    private var panel: HermesPanel!
+    private var transcript: NSTextView!
+    private var inputField: NSTextField!
+    private var sendButton: NSButton!
+    private var attachButton: NSButton!
+    private var newSessionButton: NSButton!
+    private var statusLabel: NSTextField!
+    private var attachmentLabel: NSTextField!
+
+    private var hotKeyRef: EventHotKeyRef?
+    private var eventHandlerRef: EventHandlerRef?
+
+    private var process: Process?
+    private var stdoutBuffer = ""
+    private var stderrText = ""
+    private var assistantText = ""
+    private var conversation: [(String, String)] = []
+    private var sessionID: String?
+    private var attachments: [URL] = []
+    private var isRunning = false
+
+    private var hermesPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let env = ProcessInfo.processInfo.environment
+        var candidates: [String] = []
+        if let custom = env["HERMES_BIN"], !custom.isEmpty { candidates.append(custom) }
+        candidates.append("\(home)/.hermes/hermes-agent/.hermes/bin/hermes")
+        if let path = env["PATH"] {
+            candidates.append(contentsOf: path.split(separator: ":").map { "\($0)/hermes" })
+        }
+        candidates.append(contentsOf: ["/opt/homebrew/bin/hermes", "/usr/local/bin/hermes", "/usr/bin/hermes"])
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+            ?? "\(home)/.hermes/hermes-agent/.hermes/bin/hermes"
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        buildStatusItem()
+        buildPanel()
+        registerHotKey()
+        installEscapeMonitor()
+        if CommandLine.arguments.contains("--show") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.showPanel()
+            }
+        }
+    }
+
+    // MARK: - UI
+
+    private func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
+            button.image?.isTemplate = true
+            button.toolTip = "Hermes Bar (⌃⌥Space)"
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+    }
+
+    private func buildPanel() {
+        let rect = NSRect(x: 0, y: 0, width: 460, height: 390)
+        panel = HermesPanel(contentRect: rect,
+                            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                            backing: .buffered,
+                            defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.minSize = NSSize(width: 360, height: 260)
+        panel.delegate = self
+        panel.title = "Hermes"
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+
+        let background = NSVisualEffectView()
+        background.material = .popover
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 14
+        background.layer?.masksToBounds = true
+        panel.contentView = background
+
+        let header = NSTextField(labelWithString: "Hermes")
+        header.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        header.textColor = .labelColor
+
+        statusLabel = NSTextField(labelWithString: "⌃⌥Space 呼出 · Esc 收起")
+        statusLabel.font = NSFont.systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+
+        newSessionButton = NSButton(title: "新会话", target: self, action: #selector(newSession))
+        newSessionButton.bezelStyle = .rounded
+        newSessionButton.controlSize = .small
+
+        let headerStack = NSStackView(views: [header, statusLabel, NSView(), newSessionButton])
+        headerStack.orientation = .horizontal
+        headerStack.alignment = .centerY
+        headerStack.spacing = 8
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        transcript = NSTextView()
+        transcript.isEditable = false
+        transcript.isSelectable = true
+        transcript.drawsBackground = false
+        transcript.textColor = .labelColor
+        transcript.font = NSFont.systemFont(ofSize: 13)
+        transcript.textContainerInset = NSSize(width: 8, height: 8)
+        transcript.isAutomaticQuoteSubstitutionEnabled = false
+        transcript.isAutomaticDashSubstitutionEnabled = false
+
+        let scroll = NSScrollView()
+        scroll.documentView = transcript
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        attachmentLabel = NSTextField(labelWithString: "")
+        attachmentLabel.font = NSFont.systemFont(ofSize: 11)
+        attachmentLabel.textColor = .secondaryLabelColor
+        attachmentLabel.isHidden = true
+        attachmentLabel.lineBreakMode = .byTruncatingMiddle
+        attachmentLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        attachButton = NSButton(image: NSImage(systemSymbolName: "paperclip", accessibilityDescription: "附件")!, target: self, action: #selector(chooseAttachments))
+        attachButton.bezelStyle = .rounded
+        attachButton.toolTip = "添加文件"
+        attachButton.setButtonType(.momentaryPushIn)
+
+        inputField = NSTextField()
+        inputField.placeholderString = "给 Hermes 发消息…"
+        inputField.font = NSFont.systemFont(ofSize: 14)
+        inputField.focusRingType = .none
+        inputField.bezelStyle = .roundedBezel
+        inputField.delegate = self
+        inputField.translatesAutoresizingMaskIntoConstraints = false
+
+        sendButton = NSButton(title: "发送", target: self, action: #selector(sendMessage))
+        sendButton.bezelStyle = .rounded
+        sendButton.keyEquivalent = "\r"
+        sendButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let inputStack = NSStackView(views: [attachButton, inputField, sendButton])
+        inputStack.orientation = .horizontal
+        inputStack.alignment = .centerY
+        inputStack.spacing = 6
+        inputStack.translatesAutoresizingMaskIntoConstraints = false
+
+        background.addSubview(headerStack)
+        background.addSubview(scroll)
+        background.addSubview(attachmentLabel)
+        background.addSubview(inputStack)
+
+        NSLayoutConstraint.activate([
+            headerStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 38),
+            headerStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            headerStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+
+            scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
+            scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
+            scroll.bottomAnchor.constraint(equalTo: attachmentLabel.topAnchor, constant: -6),
+
+            attachmentLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            attachmentLabel.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            attachmentLabel.bottomAnchor.constraint(equalTo: inputStack.topAnchor, constant: -4),
+
+            inputStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 12),
+            inputStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -12),
+            inputStack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
+            inputStack.heightAnchor.constraint(equalToConstant: 32)
+        ])
+
+        renderTranscript()
+        positionPanel()
+    }
+
+    private func positionPanel() {
+        guard let screen = NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let size = panel.frame.size
+        var x = visible.midX - size.width / 2
+        if statusItem != nil, let button = statusItem.button, let window = button.window {
+            let frame = window.frame
+            x = frame.midX - size.width / 2
+        }
+        x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8))
+        let y = visible.maxY - size.height - 10
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    private func installEscapeMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 && self?.panel.isVisible == true {
+                self?.hidePanel()
+                return nil
+            }
+            return event
+        }
+    }
+
+    // MARK: - Hotkey / status item
+
+    private func registerHotKey() {
+        let hotKeyID = EventHotKeyID(signature: 0x48426172, id: 1) // HBar
+        let modifiers = UInt32(controlKey | optionKey)
+        RegisterEventHotKey(UInt32(kVK_Space), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+
+        var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+            guard let userData else { return noErr }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async { delegate.togglePanel() }
+            return noErr
+        }, 1, &eventSpec, selfPtr, &eventHandlerRef)
+    }
+
+    @objc private func statusItemClicked(_ sender: Any?) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            let menu = NSMenu()
+            menu.addItem(withTitle: panel.isVisible ? "隐藏" : "显示", action: #selector(toggleFromMenu), keyEquivalent: "")
+            menu.addItem(NSMenuItem.separator())
+            menu.addItem(withTitle: "退出 HermesBar", action: #selector(quitApp), keyEquivalent: "q")
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+        togglePanel()
+    }
+
+    @objc private func toggleFromMenu() { togglePanel() }
+    @objc private func quitApp() { NSApp.terminate(nil) }
+
+    private func togglePanel() {
+        if panel.isVisible {
+            hidePanel()
+        } else {
+            showPanel()
+        }
+    }
+
+    private func showPanel() {
+        positionPanel()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(inputField)
+    }
+
+    private func hidePanel() {
+        panel.orderOut(nil)
+    }
+
+    // MARK: - Actions
+
+    @objc private func newSession() {
+        sessionID = nil
+        conversation.removeAll()
+        assistantText = ""
+        attachments.removeAll()
+        updateAttachmentLabel()
+        statusLabel.stringValue = "新会话"
+        renderTranscript()
+        inputField.stringValue = ""
+        panel.makeFirstResponder(inputField)
+    }
+
+    @objc private func chooseAttachments() {
+        let open = NSOpenPanel()
+        open.canChooseFiles = true
+        open.canChooseDirectories = false
+        open.allowsMultipleSelection = true
+        open.message = "选择要发给 Hermes 的文件"
+        if open.runModal() == .OK {
+            attachments.append(contentsOf: open.urls)
+            updateAttachmentLabel()
+        }
+        panel.makeFirstResponder(inputField)
+    }
+
+    private func updateAttachmentLabel() {
+        if attachments.isEmpty {
+            attachmentLabel.isHidden = true
+            attachmentLabel.stringValue = ""
+        } else {
+            attachmentLabel.isHidden = false
+            let names = attachments.map { $0.lastPathComponent }.joined(separator: ", ")
+            attachmentLabel.stringValue = "附件：\(names)"
+        }
+    }
+
+    @objc private func sendMessage() {
+        guard !isRunning else { return }
+        let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty && attachments.isEmpty { return }
+
+        var query = text
+        if !attachments.isEmpty {
+            query += "\n\n附件：\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
+        }
+
+        let userVisible = text.isEmpty ? "（附件）" : text
+        conversation.append(("user", userVisible))
+        conversation.append(("assistant", ""))
+        assistantText = ""
+        renderTranscript()
+        inputField.stringValue = ""
+        setRunning(true)
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
+        do {
+            try query.write(to: tmp, atomically: true, encoding: .utf8)
+        } catch {
+            statusLabel.stringValue = "写入查询失败：\(error.localizedDescription)"
+            setRunning(false)
+            return
+        }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: hermesPath)
+        var args = ["chat", "--query-file", tmp.path, "--format", "stream-json", "--source", "cli"]
+        if let sid = sessionID, !sid.isEmpty {
+            args += ["--resume", sid]
+        }
+        if let image = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic"].contains($0.pathExtension.lowercased()) }) {
+            args += ["--image", image.path]
+        }
+        p.arguments = args
+
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = "\(home)/.hermes/hermes-agent/.hermes/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+            env["HERMES_HOME"] = "\(home)/.hermes"
+        }
+        p.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        stdoutBuffer = ""
+        stderrText = ""
+
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                self?.consumeStdout(text)
+            }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                self?.stderrText += text
+            }
+        }
+
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                if let rest = try? outPipe.fileHandleForReading.readToEnd(), let s = String(data: rest, encoding: .utf8) {
+                    self.consumeStdout(s)
+                }
+                if let rest = try? errPipe.fileHandleForReading.readToEnd(), let s = String(data: rest, encoding: .utf8) {
+                    self.stderrText += s
+                }
+                if !self.stdoutBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let line = self.stdoutBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.stdoutBuffer = ""
+                    self.handleEventLine(line)
+                }
+                try? FileManager.default.removeItem(at: tmp)
+                if proc.terminationStatus != 0 && self.assistantText.isEmpty {
+                    let err = self.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.statusLabel.stringValue = "失败：\(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
+                } else if self.assistantText.isEmpty {
+                    self.statusLabel.stringValue = "已完成（无文本返回）"
+                } else {
+                    self.statusLabel.stringValue = "完成"
+                }
+                self.setRunning(false)
+                self.process = nil
+            }
+        }
+
+        process = p
+        statusLabel.stringValue = "Thinking…"
+        do {
+            try p.run()
+        } catch {
+            statusLabel.stringValue = "启动失败：\(error.localizedDescription)"
+            setRunning(false)
+            process = nil
+        }
+    }
+
+    private func consumeStdout(_ text: String) {
+        stdoutBuffer += text
+        while let newline = stdoutBuffer.firstIndex(of: "\n") {
+            let line = String(stdoutBuffer[..<newline]).trimmingCharacters(in: .whitespacesAndNewlines)
+            stdoutBuffer = String(stdoutBuffer[stdoutBuffer.index(after: newline)...])
+            guard !line.isEmpty else { continue }
+            handleEventLine(line)
+        }
+    }
+
+    private func handleEventLine(_ line: String) {
+        guard let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+
+        if type == "text", let delta = obj["text"] as? String {
+            assistantText += delta
+            updateAssistantMessage()
+        } else if type == "tool_use", let name = obj["name"] as? String {
+            statusLabel.stringValue = "工具：\(name)"
+        } else if type == "result" {
+            if let sid = obj["session_id"] as? String, !sid.isEmpty {
+                sessionID = sid
+            }
+            if let final = obj["text"] as? String, !final.isEmpty {
+                assistantText = final
+            }
+            updateAssistantMessage()
+            if let error = obj["error"] as? String, !error.isEmpty {
+                statusLabel.stringValue = "错误：\(error)"
+            }
+        }
+    }
+
+    private func updateAssistantMessage() {
+        if conversation.isEmpty { return }
+        conversation[conversation.count - 1] = ("assistant", assistantText)
+        renderTranscript()
+    }
+
+    private func renderTranscript() {
+        let out = NSMutableAttributedString()
+        let bodyFont = NSFont.systemFont(ofSize: 13)
+        let labelFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        if conversation.isEmpty {
+            out.append(NSAttributedString(string: "按 ⌃⌥Space 呼出，输入消息后回车发送。", attributes: [
+                .font: bodyFont,
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+        } else {
+            for (role, text) in conversation {
+                let label = role == "user" ? "你" : "Hermes"
+                let color: NSColor = role == "user" ? .controlAccentColor : .secondaryLabelColor
+                out.append(NSAttributedString(string: label + "\n", attributes: [
+                    .font: labelFont,
+                    .foregroundColor: color
+                ]))
+                out.append(NSAttributedString(string: text + "\n\n", attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: NSColor.labelColor
+                ]))
+            }
+        }
+        transcript.textStorage?.setAttributedString(out)
+        transcript.scrollToEndOfDocument(nil)
+    }
+
+    private func setRunning(_ running: Bool) {
+        isRunning = running
+        sendButton.isEnabled = !running
+        inputField.isEnabled = !running
+        attachButton.isEnabled = !running
+        newSessionButton.isEnabled = !running
+        if !running { panel.makeFirstResponder(inputField) }
+    }
+
+    // MARK: - Input
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            sendMessage()
+            return true
+        }
+        return false
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
