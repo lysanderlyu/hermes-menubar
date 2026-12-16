@@ -497,14 +497,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     .font: labelFont,
                     .foregroundColor: color
                 ]))
-                out.append(NSAttributedString(string: text + "\n\n", attributes: [
-                    .font: bodyFont,
-                    .foregroundColor: NSColor.labelColor
-                ]))
+                if role == "assistant" {
+                    out.append(renderMarkdown(text, bodyFont: bodyFont))
+                } else {
+                    out.append(NSAttributedString(string: text, attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: NSColor.labelColor
+                    ]))
+                }
+                out.append(NSAttributedString(string: "\n\n", attributes: [.font: bodyFont]))
             }
         }
         transcript.textStorage?.setAttributedString(out)
         transcript.scrollToEndOfDocument(nil)
+    }
+
+    private func renderMarkdown(_ text: String, bodyFont: NSFont) -> NSAttributedString {
+        guard !text.isEmpty else { return NSAttributedString() }
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        guard let parsed = try? NSMutableAttributedString(markdown: text, options: options, baseURL: nil) else {
+            return NSAttributedString(string: text, attributes: [
+                .font: bodyFont,
+                .foregroundColor: NSColor.labelColor
+            ])
+        }
+        let full = NSRange(location: 0, length: parsed.length)
+        parsed.addAttributes([
+            .font: bodyFont,
+            .foregroundColor: NSColor.labelColor
+        ], range: full)
+
+        let paragraphKey = NSAttributedString.Key("NSPresentationIntent")
+        parsed.enumerateAttributes(in: full) { attrs, range, _ in
+            if let intent = attrs[paragraphKey] as? PresentationIntent {
+                for component in intent.components {
+                    let kind = String(describing: component.kind)
+                    if kind.hasPrefix("header") {
+                        let level = Int(kind.split(separator: " ").last ?? "2") ?? 2
+                        let sizes: [CGFloat] = [18, 16, 15, 14, 13, 13]
+                        let size = sizes[min(max(level - 1, 0), sizes.count - 1)]
+                        parsed.addAttributes([
+                            .font: NSFont.systemFont(ofSize: size, weight: .bold),
+                            .foregroundColor: NSColor.labelColor
+                        ], range: range)
+                    } else if kind.hasPrefix("codeBlock") {
+                        let p = NSMutableParagraphStyle()
+                        p.lineSpacing = 2
+                        p.paragraphSpacingBefore = 3
+                        p.paragraphSpacing = 3
+                        parsed.addAttributes([
+                            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                            .foregroundColor: NSColor.labelColor,
+                            .backgroundColor: NSColor.labelColor.withAlphaComponent(0.08),
+                            .paragraphStyle: p
+                        ], range: range)
+                    } else if kind.hasPrefix("listItem") {
+                        let p = NSMutableParagraphStyle()
+                        p.headIndent = 18
+                        p.firstLineHeadIndent = 6
+                        parsed.addAttribute(.paragraphStyle, value: p, range: range)
+                    }
+                }
+            }
+            if let inline = attrs[.inlinePresentationIntent] as? InlinePresentationIntent {
+                var font = bodyFont
+                if inline.contains(.stronglyEmphasized) {
+                    font = NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
+                }
+                if inline.contains(.emphasized) {
+                    font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                }
+                if inline.contains(.code) {
+                    font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+                    parsed.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.08), range: range)
+                }
+                if inline.contains(.strikethrough) {
+                    parsed.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                }
+                parsed.addAttribute(.font, value: font, range: range)
+            }
+            if attrs[.link] != nil {
+                parsed.addAttributes([
+                    .foregroundColor: NSColor.linkColor,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue
+                ], range: range)
+            }
+        }
+        return parsed
     }
 
     private func setRunning(_ running: Bool) {

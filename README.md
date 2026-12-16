@@ -6,7 +6,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 
 - Menu-bar icon; click to show/hide.
 - Global hotkey `Ctrl+Option+Space` from any app; `Esc` hides the panel.
-- Text input, streaming replies, and persistent session context (`--resume`).
+- Text input, streaming replies, Markdown rendering (headings, lists, bold/italic, inline code, code blocks, links), and persistent session context (`--resume`).
 - Attach files with the paperclip button; a single image is passed via `--image`.
 - Right-click the menu-bar icon to quit.
 
