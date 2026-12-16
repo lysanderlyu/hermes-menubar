@@ -1,12 +1,13 @@
 import Cocoa
 import Carbon
+import UserNotifications
 
 final class HermesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
     private var transcript: NSTextView!
@@ -50,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         buildPanel()
         registerHotKey()
         installEscapeMonitor()
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showPanel()
@@ -497,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let error = obj["error"] as? String, !error.isEmpty {
                 statusLabel.stringValue = "Error: \(error)"
             }
+            notifyReplyIfNeeded()
         }
     }
 
@@ -622,6 +627,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachButton.isEnabled = !running
         newSessionButton.isEnabled = !running
         if !running { panel.makeFirstResponder(inputField) }
+    }
+
+    // MARK: - Notifications
+
+    private func notifyReplyIfNeeded() {
+        let text = assistantText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if NSApp.isActive && panel.isVisible { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Hermes"
+        content.body = notificationPreview(text)
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private func notificationPreview(_ text: String) -> String {
+        var s = text
+        s = s.replacingOccurrences(of: "\n", with: " ")
+        while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 240 {
+            s = String(s.prefix(240)) + "…"
+        }
+        return s
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            self?.showPanel()
+        }
+        completionHandler()
     }
 
     // MARK: - Input
