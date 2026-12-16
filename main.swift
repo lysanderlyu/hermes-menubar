@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var fontUpButton: NSButton!
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
+    private var visibleAssistantText = ""
+    private var revealTimer: Timer?
+    private var revealIndex: Int?
 
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
@@ -781,6 +784,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !isRunning else { return }
         conversation.removeAll()
         activeAssistantIndex = nil
+        stopRevealTimer()
+        revealIndex = nil
+        visibleAssistantText = ""
         assistantText = ""
         runState = .idle
         updateUnreadBadge()
@@ -793,6 +799,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func newSession() {
         sessionID = nil
         conversation.removeAll()
+        stopRevealTimer()
+        revealIndex = nil
+        visibleAssistantText = ""
         assistantText = ""
         runState = .idle
         updateUnreadBadge()
@@ -874,9 +883,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func startRequest(_ request: PendingRequest) {
+        finishReveal()
         activeRequest = request
         interruptedRequest = false
         assistantText = ""
+        visibleAssistantText = ""
         conversation.append(("assistant", ""))
         activeAssistantIndex = conversation.count - 1
         renderTranscript()
@@ -1078,8 +1089,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateAssistantMessage() {
         guard let idx = activeAssistantIndex, idx < conversation.count else { return }
-        conversation[idx] = ("assistant", assistantText)
+        revealIndex = idx
+        if !assistantText.hasPrefix(visibleAssistantText) {
+            visibleAssistantText = ""
+        }
+        if assistantText == visibleAssistantText || assistantText.isEmpty {
+            conversation[idx] = ("assistant", visibleAssistantText)
+            renderTranscript()
+            return
+        }
+        conversation[idx] = ("assistant", visibleAssistantText)
         renderTranscript()
+        startRevealTimer()
+    }
+
+    private func startRevealTimer() {
+        guard revealTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.stepReveal()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        revealTimer = timer
+    }
+
+    private func stopRevealTimer() {
+        revealTimer?.invalidate()
+        revealTimer = nil
+    }
+
+    private func stepReveal() {
+        guard let idx = revealIndex, idx < conversation.count else {
+            stopRevealTimer()
+            return
+        }
+        let target = assistantText
+        if !target.hasPrefix(visibleAssistantText) {
+            visibleAssistantText = ""
+        }
+        if visibleAssistantText.count >= target.count {
+            conversation[idx] = ("assistant", target)
+            renderTranscript()
+            stopRevealTimer()
+            saveState()
+            return
+        }
+        let chunk = max(3, target.count / 90)
+        let nextCount = min(target.count, visibleAssistantText.count + chunk)
+        visibleAssistantText = String(target.prefix(nextCount))
+        conversation[idx] = ("assistant", visibleAssistantText)
+        renderTranscript()
+        if visibleAssistantText == target {
+            stopRevealTimer()
+            saveState()
+        }
+    }
+
+    private func finishReveal() {
+        if let idx = revealIndex, idx < conversation.count, !assistantText.isEmpty {
+            conversation[idx] = ("assistant", assistantText)
+            renderTranscript()
+        }
+        stopRevealTimer()
+        revealIndex = nil
+        visibleAssistantText = ""
     }
 
     private func renderTranscript() {

@@ -21,6 +21,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Multiple messages can be queued while Hermes is replying; they run in order.
 - While a turn is running, the left assistant area shows `Replying…`; the `Hermes` label appears once text arrives.
 - Code blocks get syntax highlighting (keywords, strings, comments, numbers) for common languages; headings, inline code and links are colored.
+- Replies reveal progressively instead of appearing all at once, even when the CLI returns the final text in one burst.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements
