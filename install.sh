@@ -50,7 +50,7 @@ fi
 
 swiftc -swift-version 5 "main.swift" \
   -o "$APP_DIR/Contents/MacOS/$APP_NAME.new" \
-  -framework Cocoa -framework Carbon -framework UserNotifications -framework ServiceManagement
+  -framework Cocoa -framework Carbon -framework UserNotifications -framework ServiceManagement -framework Speech -framework AVFoundation
 
 mv "$APP_DIR/Contents/MacOS/$APP_NAME.new" "$APP_DIR/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_DIR/Contents/MacOS/$APP_NAME"
