@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var sendButton: NSButton!
     private var attachButton: NSButton!
     private var newSessionButton: NSButton!
+    private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var attachmentLabel: NSTextField!
 
@@ -192,9 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.layer?.masksToBounds = true
         panel.contentView = background
 
-        let header = NSTextField(labelWithString: "Hermes")
-        header.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        header.textColor = .labelColor
+        headerLabel = NSTextField(labelWithString: "Hermes")
+        headerLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        headerLabel.textColor = .labelColor
 
         statusLabel = NSTextField(labelWithString: "⌃⌥Space to open · Esc to hide")
         statusLabel.font = NSFont.systemFont(ofSize: 11)
@@ -214,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         fontUpButton.controlSize = .small
         fontUpButton.toolTip = "Larger text"
 
-        let headerStack = NSStackView(views: [header, statusLabel, NSView(), fontDownButton, fontUpButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), fontDownButton, fontUpButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -320,8 +321,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         suggestionHeight = suggestionsScroll.heightAnchor.constraint(equalToConstant: 0)
         suggestionHeight.isActive = true
 
-        renderTranscript()
+        applyFonts()
         positionPanel()
+    }
+
+    private func applyFonts() {
+        guard headerLabel != nil else { return }
+        let regular = NSFont.systemFont(ofSize: fontSize)
+        headerLabel.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        statusLabel.font = regular
+        attachmentLabel.font = regular
+        inputField.font = regular
+        newSessionButton.font = regular
+        fontDownButton.font = regular
+        fontUpButton.font = regular
+        sendButton.font = regular
+        if let table = suggestionsTable {
+            table.rowHeight = max(36, fontSize * 2.2)
+            table.reloadData()
+        }
+        renderTranscript()
     }
 
     private func positionPanel() {
@@ -372,17 +391,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func statusItemClicked(_ sender: Any?) {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(withTitle: panel.isVisible ? "Hide" : "Show", action: #selector(toggleFromMenu), keyEquivalent: "")
-            menu.addItem(withTitle: "Choose Icon…", action: #selector(chooseIcon), keyEquivalent: "")
-            menu.addItem(withTitle: "Reset Icon", action: #selector(resetIcon), keyEquivalent: "")
+            menu.addItem(makeMenuItem(panel.isVisible ? "Hide" : "Show", #selector(toggleFromMenu)))
+            menu.addItem(makeMenuItem("Choose Icon…", #selector(chooseIcon)))
+            menu.addItem(makeMenuItem("Reset Icon", #selector(resetIcon)))
             menu.addItem(NSMenuItem.separator())
-            menu.addItem(withTitle: "Quit HermesBar", action: #selector(quitApp), keyEquivalent: "q")
+            menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
             return
         }
         togglePanel()
+    }
+
+    private func makeMenuItem(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: fontSize)
+        ])
+        return item
     }
 
     @objc private func toggleFromMenu() { togglePanel() }
@@ -601,13 +629,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let attr = NSMutableAttributedString(
             string: "/" + cmd.name,
             attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold),
                 .foregroundColor: NSColor.labelColor
             ]
         )
         if !cmd.argsHint.isEmpty {
             attr.append(NSAttributedString(string: " " + cmd.argsHint, attributes: [
-                .font: NSFont.systemFont(ofSize: 11),
+                .font: NSFont.systemFont(ofSize: fontSize),
                 .foregroundColor: NSColor.secondaryLabelColor
             ]))
         }
@@ -617,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ]))
         if !cmd.aliases.isEmpty {
             attr.append(NSAttributedString(string: "  (" + cmd.aliases.map { "/" + $0 }.joined(separator: ", ") + ")", attributes: [
-                .font: NSFont.systemFont(ofSize: 10),
+                .font: NSFont.systemFont(ofSize: fontSize),
                 .foregroundColor: NSColor.tertiaryLabelColor
             ]))
         }
@@ -834,7 +862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func renderTranscript() {
         let out = NSMutableAttributedString()
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
-        let labelFont = NSFont.systemFont(ofSize: max(10, fontSize - 2), weight: .semibold)
+        let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         if conversation.isEmpty {
             out.append(NSAttributedString(string: "Press ⌃⌥Space to open. Type a message and press Enter.", attributes: [
                 .font: bodyFont,
@@ -882,8 +910,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard clamped != fontSize else { return }
         fontSize = clamped
         UserDefaults.standard.set(Double(fontSize), forKey: "HermesBarFontSize")
-        inputField.font = NSFont.systemFont(ofSize: fontSize)
-        renderTranscript()
+        applyFonts()
     }
 
     private func renderMarkdown(_ text: String, bodyFont: NSFont, alignment: NSTextAlignment = .left) -> NSAttributedString {
@@ -916,8 +943,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     let kind = String(describing: component.kind)
                     if kind.hasPrefix("header") {
                         let level = Int(kind.split(separator: " ").last ?? "2") ?? 2
-                        let sizes: [CGFloat] = [18, 16, 15, 14, 13, 13]
-                        let size = sizes[min(max(level - 1, 0), sizes.count - 1)]
+                        let offsets: [CGFloat] = [5, 3, 2, 1, 0, 0]
+                        let size = bodyFont.pointSize + offsets[min(max(level - 1, 0), offsets.count - 1)]
                         parsed.addAttributes([
                             .font: NSFont.systemFont(ofSize: size, weight: .bold),
                             .foregroundColor: NSColor.labelColor
