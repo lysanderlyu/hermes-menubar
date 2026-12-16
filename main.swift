@@ -172,51 +172,105 @@ struct ChatBubbleRange {
     var minWidth: CGFloat = 0
 }
 
+struct ContentBlockRange {
+    let range: NSRange
+    let isUser: Bool
+}
+
+let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
+
 final class ClickableTextView: NSTextView {
     private var bubbles: [ChatBubbleRange] = []
+    private var contentBlocks: [ContentBlockRange] = []
 
     func setBubbles(_ bubbles: [ChatBubbleRange]) {
         self.bubbles = bubbles
         needsDisplay = true
     }
 
+    func setContentBlocks(_ blocks: [ContentBlockRange]) {
+        self.contentBlocks = blocks
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         drawBubbles()
+        drawContentBlocks()
         super.draw(dirtyRect)
     }
 
-    private func drawBubbles() {
-        guard !bubbles.isEmpty, let lm = layoutManager, let tc = textContainer, let storage = textStorage else { return }
+    private func usedRect(forCharacterRange range: NSRange, layoutManager lm: NSLayoutManager) -> NSRect {
+        let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return .null }
+        var used = NSRect.null
+        var glyphIndex = glyphRange.location
+        let end = NSMaxRange(glyphRange)
+        while glyphIndex < end {
+            var effective = NSRange()
+            let lineUsed = lm.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: &effective)
+            if lineUsed.width > 0.1 && lineUsed.height > 0.1 {
+                used = used.isNull ? lineUsed : used.union(lineUsed)
+            }
+            let next = NSMaxRange(effective)
+            glyphIndex = next > glyphIndex ? next : glyphIndex + 1
+        }
+        return used
+    }
+
+    private func bubbleRect(for bubble: ChatBubbleRange, layoutManager lm: NSLayoutManager) -> NSRect? {
+        guard bubble.range.length > 0, bubble.range.location >= 0,
+              bubble.range.location + bubble.range.length <= (textStorage?.length ?? 0) else { return nil }
+        var used = usedRect(forCharacterRange: bubble.range, layoutManager: lm)
+        if used.isNull, let tc = textContainer {
+            let glyphRange = lm.glyphRange(forCharacterRange: bubble.range, actualCharacterRange: nil)
+            used = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+        }
+        guard used.width > 0.1, used.height > 0.1 else { return nil }
+        var rect = used.insetBy(dx: -10, dy: -6)
+        if bubble.minWidth > 0 && rect.width < bubble.minWidth + 20 {
+            rect.size.width = bubble.minWidth + 20
+        }
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        if rect.maxX > bounds.width - 3 { rect.origin.x = bounds.width - 3 - rect.width }
+        if rect.origin.x < 3 { rect.origin.x = 3 }
+        return rect
+    }
+
+    private func drawContentBlocks() {
+        guard !contentBlocks.isEmpty, let lm = layoutManager, let storage = textStorage else { return }
         let origin = textContainerOrigin
-        for bubble in bubbles {
-            let range = bubble.range
+        for block in contentBlocks {
+            let range = block.range
             guard range.length > 0, range.location >= 0, range.location + range.length <= storage.length else { continue }
-            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard glyphRange.length > 0 else { continue }
-            var used = NSRect.null
-            var glyphIndex = glyphRange.location
-            let end = NSMaxRange(glyphRange)
-            while glyphIndex < end {
-                var effective = NSRange()
-                let lineUsed = lm.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: &effective)
-                if lineUsed.width > 0.1 && lineUsed.height > 0.1 {
-                    used = used.isNull ? lineUsed : used.union(lineUsed)
-                }
-                let next = NSMaxRange(effective)
-                glyphIndex = next > glyphIndex ? next : glyphIndex + 1
-            }
-            if used.isNull {
-                used = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
-            }
-            guard used.width > 0.1, used.height > 0.1 else { continue }
-            var rect = used.insetBy(dx: -10, dy: -6)
-            if bubble.minWidth > 0 && rect.width < bubble.minWidth + 20 {
-                rect.size.width = bubble.minWidth + 20
-            }
+            let used = usedRect(forCharacterRange: range, layoutManager: lm)
+            guard !used.isNull else { continue }
+            var rect = used.insetBy(dx: -7, dy: -4)
             rect.origin.x += origin.x
             rect.origin.y += origin.y
-            if rect.maxX > bounds.width - 3 { rect.origin.x = bounds.width - 3 - rect.width }
-            if rect.origin.x < 3 { rect.origin.x = 3 }
+            // Stretch horizontally to the enclosing bubble's inner width so the card
+            // lines up with the bubble instead of hugging the longest preview line.
+            if let host = bubbles.first(where: { NSLocationInRange(range.location, $0.range) }),
+               let hostRect = bubbleRect(for: host, layoutManager: lm) {
+                let inset: CGFloat = 4
+                rect.origin.x = hostRect.minX + inset
+                rect.size.width = max(0, hostRect.width - inset * 2)
+            }
+            let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+            if block.isUser {
+                // Opaque neutral card so none of the accent bubble color shows through.
+                NSColor(calibratedWhite: 0.10, alpha: 1).setFill()
+            } else {
+                NSColor.labelColor.withAlphaComponent(0.06).setFill()
+            }
+            path.fill()
+        }
+    }
+
+    private func drawBubbles() {
+        guard !bubbles.isEmpty, let lm = layoutManager else { return }
+        for bubble in bubbles {
+            guard let rect = bubbleRect(for: bubble, layoutManager: lm) else { continue }
             let color: NSColor
             if bubble.isUser {
                 color = NSColor.controlAccentColor.withAlphaComponent(0.95)
@@ -237,10 +291,16 @@ final class ClickableTextView: NSTextView {
             let idx = lm.characterIndex(for: containerPoint, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
             if idx < storage.length {
                 let attrs = storage.attributes(at: idx, effectiveRange: nil)
-                if attrs[.attachment] != nil, let link = attrs[.link],
-                   let d = delegate as? AppDelegate,
-                   d.textView(self, clickedOnLink: link, at: idx) {
-                    return
+                if attrs[.attachment] != nil, let link = attrs[.link] {
+                    // characterIndex(for:) returns the nearest glyph even for clicks in
+                    // empty margins, so require the click to land inside the attachment.
+                    let glyphIndex = lm.glyphIndexForCharacter(at: idx)
+                    let glyphRect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: tc)
+                    if glyphRect.contains(containerPoint),
+                       let d = delegate as? AppDelegate,
+                       d.textView(self, clickedOnLink: link, at: idx) {
+                        return
+                    }
                 }
             }
         }
@@ -333,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
+    private var needsInitialScrollToBottom = true
     private var watchdogTimer: Timer?
     private var autoApproveCommands = false
     private var useGatewayMode = true
@@ -346,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
     private var pendingDraft = ""
-    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString)] = [:]
+    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString, contentBlocks: [NSRange])] = [:]
 
     private var tabStack: NSStackView!
     private var slashCommands: [SlashCommand] = []
@@ -847,6 +908,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         clearButton.controlSize = .small
         clearButton.toolTip = "Clear the conversation view (keeps the current session)"
         newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
+        newSessionButton.toolTip = "New chat (⌥T)"
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
 
@@ -1091,6 +1153,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.interruptCurrentRequest()
                 return nil
             }
+            if event.modifierFlags.contains(.option),
+               event.keyCode == 17,
+               self?.panel.isVisible == true {
+                self?.newSession()
+                return nil
+            }
             if event.modifierFlags.contains(.command),
                self?.panel.isVisible == true {
                 let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -1099,6 +1167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
                 if key == "n", self?.isRunning == false {
+                    self?.newSession()
+                    return nil
+                }
+                if key == "t" {
                     self?.newSession()
                     return nil
                 }
@@ -1331,11 +1403,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
             }
+            self.scrollTranscriptToBottomIfNeeded()
             self.restoreInputSource()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             self?.restoreInputSource()
         }
+    }
+
+    private func scrollTranscriptToBottomIfNeeded(retries: Int = 3) {
+        guard needsInitialScrollToBottom, let scroll = transcriptScroll, let tc = transcript.textContainer else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        transcript.layoutManager?.ensureLayout(for: tc)
+        guard transcript.frame.height > 0 else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    self?.scrollTranscriptToBottomIfNeeded(retries: retries - 1)
+                }
+            }
+            return
+        }
+        let clip = scroll.contentView
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
+        scrollTargetY = maxY
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: maxY))
+        scroll.reflectScrolledClipView(clip)
+        needsInitialScrollToBottom = false
     }
 
     private var isComposingInline: Bool {
@@ -2695,6 +2788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let out = NSMutableAttributedString()
         var bubbles: [ChatBubbleRange] = []
+        var contentBlocks: [ContentBlockRange] = []
         let scrollWidth = transcriptScroll?.contentSize.width ?? 600
         let containerWidth = transcript.textContainer?.size.width ?? max(200, scrollWidth - transcript.textContainerInset.width * 2)
         let padding = transcript.textContainer?.lineFragmentPadding ?? 4
@@ -2724,6 +2818,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                    cached.width == usableWidth {
                     let start = out.length
                     out.append(cached.attributed)
+                    for r in cached.contentBlocks {
+                        contentBlocks.append(ContentBlockRange(range: NSRange(location: start + r.location, length: r.length), isUser: isUser))
+                    }
                     let bubbleLength = max(0, cached.attributed.length - 2)
                     if bubbleLength > 0 {
                         let wide = !isUser && (text.contains("```") || text.contains("|"))
@@ -2748,6 +2845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     style.tailIndent = -max(0, usableWidth - maxBubbleWidth - edge)
                 }
                 let block = NSMutableAttributedString()
+                var localBlocks: [NSRange] = []
                 if isUser {
                     block.append(NSAttributedString(string: label + "\n", attributes: [
                         .font: labelFont,
@@ -2778,12 +2876,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                 .link: url,
                                 .paragraphStyle: style
                             ]))
-                            block.append(NSAttributedString(string: preview, attributes: [
+                            let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                            previewStyle.alignment = .left
+                            previewStyle.firstLineHeadIndent = style.headIndent
+                            previewStyle.paragraphSpacingBefore = 6
+                            var previewAttrs: [NSAttributedString.Key: Any] = [
                                 .font: mono,
                                 .foregroundColor: NSColor.white.withAlphaComponent(0.95),
                                 .link: url,
-                                .paragraphStyle: style
-                            ]))
+                                .paragraphStyle: previewStyle
+                            ]
+                            previewAttrs[hermesContentBlockAttribute] = true
+                            block.append(NSAttributedString(string: preview, attributes: previewAttrs))
                         } else {
                             block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)", attributes: [
                                 .font: bodyFont,
@@ -2815,16 +2919,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     .font: bodyFont,
                     .paragraphStyle: style
                 ]))
+                block.enumerateAttribute(hermesContentBlockAttribute, in: NSRange(location: 0, length: block.length)) { value, range, _ in
+                    if value != nil {
+                        localBlocks.append(range)
+                    }
+                }
                 let start = out.length
                 let bubbleLength = max(0, block.length - 2)
                 out.append(block)
+                for r in localBlocks {
+                    contentBlocks.append(ContentBlockRange(range: NSRange(location: start + r.location, length: r.length), isUser: isUser))
+                }
                 if bubbleLength > 0 {
                     let wide = !isUser && (text.contains("```") || text.contains("|"))
                     bubbles.append(ChatBubbleRange(range: NSRange(location: start, length: bubbleLength),
                                                    isUser: isUser, isPlaceholder: isPlaceholder,
                                                    minWidth: wide ? maxBubbleWidth : 0))
                 }
-                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, usableWidth, block)
+                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, usableWidth, block, localBlocks)
             }
         }
         let shouldStickToBottom: Bool = {
@@ -2835,6 +2947,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }()
         transcript.textStorage?.setAttributedString(out)
         transcript.setBubbles(bubbles)
+        transcript.setContentBlocks(contentBlocks)
         if shouldStickToBottom {
             transcript.scrollToEndOfDocument(nil)
         }
@@ -3084,12 +3197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         .link: url,
                         .paragraphStyle: style
                     ]))
-                    out.append(NSAttributedString(string: preview, attributes: [
+                    let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                    previewStyle.alignment = .left
+                    previewStyle.paragraphSpacingBefore = 6
+                    var previewAttrs: [NSAttributedString.Key: Any] = [
                         .font: mono,
                         .foregroundColor: NSColor.labelColor,
                         .link: url,
-                        .paragraphStyle: style
-                    ]))
+                        .paragraphStyle: previewStyle
+                    ]
+                    previewAttrs[hermesContentBlockAttribute] = true
+                    out.append(NSAttributedString(string: preview, attributes: previewAttrs))
                 } else {
                     out.append(renderMarkdownImage(alt: "", target: segment.content, bodyFont: bodyFont,
                                                    alignment: style.alignment, maxWidth: max(80, maxImageWidth),
