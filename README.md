@@ -6,7 +6,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 
 - Menu-bar icon defaults to a monochrome chat-bubbles template; right-click → `Choose Icon…` to pick any image, or `Reset Icon` to restore the default.
 - Restores the active input method when the panel opens.
-- Current conversation and session ID persist across app restarts; `New chat` clears the saved session.
+- Current conversation and session ID persist across app restarts; `Cmd+N` clears the saved session.
 - Custom app icon (`AppIcon.icns`).
 - Adjustable UI font size with `Cmd+=` / `Cmd+-` (persisted); header, buttons, status, transcript, slash list, and context menu all follow it.
 - Slash-command completion: type `/` to see all CLI commands; filter by typing; use ↑/↓ and Enter/Tab or click to complete.
@@ -31,7 +31,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Single-instance guard; graceful shutdown kills the Hermes child process and cleans stale session locks; replies use a per-message render cache for long conversations.
 - Queued messages and the current input draft survive app restarts; restored queued messages resume after launch.
 - Shortcuts: `Cmd+K` clear transcript, `Cmd+N` new chat, `Cmd+Shift+C` copy last reply; attachments are removed only by clicking the × on their chip.
-- Parallel chats: `New chat` / `Cmd+N` / `Option+T` / `Cmd+T` adds a new chat (up to 9, keeping existing ones); top tabs (Ghostty-style, title from first message) show and switch chats; `Ctrl+1` … `Ctrl+9` switches chats; `Ctrl+Shift+←/→` cycles chats; each chat keeps its own session, history, draft, pending attachments and queue, and runs continue in the background; all tabs, their histories, drafts, pending attachments and the selected tab are restored after an app restart. Double-click a tab or right-click it and choose `Rename Tab…` to give it a custom name; once named, the tab keeps that name instead of the automatic first-message title (clear the name to restore the automatic title).
+- Parallel chats: `Cmd+N` / `Option+T` / `Cmd+T` adds a new chat (up to 9, keeping existing ones); top tabs (Ghostty-style, title from first message) show and switch chats; `Ctrl+1` … `Ctrl+9` switches chats; `Ctrl+Shift+←/→` cycles chats; each chat keeps its own session, history, draft, pending attachments and queue, and runs continue in the background; all tabs, their histories, drafts, pending attachments and the selected tab are restored after an app restart. Double-click a tab or right-click it and choose `Rename Tab…` to give it a custom name; once named, the tab keeps that name instead of the automatic first-message title (clear the name to restore the automatic title).
 - Images: sent image attachments show as thumbnails; Markdown `![alt](path-or-url)` and Hermes `MEDIA:/path` lines render inline; clicking exactly on an image opens an in-app preview (Esc closes). Non-image attachments and local file links are clickable and open with the default macOS app; text documents (`.txt`, `.md`, `.log`, code, etc.) show a compact 4-line preview on a tinted card inside the bubble, with syntax highlighting for recognized file types. Right-click any file attachment, media item or attachment chip to copy its absolute path or the file itself.
 - Voice input: click the microphone button in the composer to dictate into the message box; first use asks for microphone and Speech Recognition permission.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
@@ -66,7 +66,7 @@ The app is installed to `/Applications/HermesBar.app` when that folder is writab
 | Hide panel | `Esc` |
 | Send | `Enter` |
 | Font size | `Cmd+=` / `Cmd+-` |
-| New session | `Option+T` / `Cmd+T` (or `New chat` button) |
+| New session | `Cmd+N` / `Option+T` / `Cmd+T` |
 | Attach files | Paperclip button |
 
 ## Notes

@@ -480,8 +480,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputField: NSTextField!
     private var sendButton: NSButton!
     private var attachButton: NSButton!
-    private var newSessionButton: NSButton!
-    private var clearButton: NSButton!
     private var voiceButton: NSButton!
     private var speechRecognizer: SFSpeechRecognizer?
     private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -1099,16 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
-        clearButton = NSButton(title: "Clear", target: self, action: #selector(clearTranscript))
-        clearButton.bezelStyle = .rounded
-        clearButton.controlSize = .small
-        clearButton.toolTip = "Clear the conversation view (keeps the current session)"
-        newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
-        newSessionButton.toolTip = "New chat"
-        newSessionButton.bezelStyle = .rounded
-        newSessionButton.controlSize = .small
-
-        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), clearButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -1276,8 +1265,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerLabel.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         statusLabel.font = regular
         inputField.font = regular
-        clearButton.font = regular
-        newSessionButton.font = regular
         sendButton.font = regular
         if let table = suggestionsTable {
             table.rowHeight = max(36, fontSize * 2.2)
@@ -1932,8 +1919,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         hideSuggestions()
         spinner.stopAnimation(nil)
         spinner.isHidden = true
-        clearButton.isEnabled = true
-        newSessionButton.isEnabled = true
         statusLabel.stringValue = "New chat"
         updateSessionHeader()
         renderTranscript()
@@ -1956,8 +1941,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachments = session.pendingAttachments
         updateAttachmentLabel()
         updateSessionHeader()
-        clearButton.isEnabled = !isRunning
-        newSessionButton.isEnabled = !isRunning
         if isRunning {
             spinner.isHidden = false
             spinner.startAnimation(nil)
@@ -3951,8 +3934,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sendButton.isEnabled = true
         inputField.isEnabled = true
         attachButton.isEnabled = true
-        clearButton.isEnabled = !running
-        newSessionButton.isEnabled = !running
         if !running && panel.isKeyWindow && inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
