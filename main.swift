@@ -180,6 +180,20 @@ struct ContentBlockRange {
 let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
 let hermesContentBlockLinkAttribute = NSAttributedString.Key("HermesContentBlockLink")
 
+func copyURLPathToPasteboard(_ url: URL) {
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(url.standardizedFileURL.path, forType: .string)
+}
+
+func copyURLFileToPasteboard(_ url: URL) {
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    if !pb.writeObjects([url as NSURL]) {
+        pb.setString(url.standardizedFileURL.path, forType: .string)
+    }
+}
+
 final class ClickableTextView: NSTextView {
     private var bubbles: [ChatBubbleRange] = []
     private var contentBlocks: [ContentBlockRange] = []
@@ -311,6 +325,87 @@ final class ClickableTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+    }
+
+    private func fileURL(at event: NSEvent) -> URL? {
+        let point = convert(event.locationInWindow, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else { return nil }
+        let idx = lm.characterIndex(for: containerPoint, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard idx < storage.length else { return nil }
+        let attrs = storage.attributes(at: idx, effectiveRange: nil)
+        var resolved: URL?
+        if let url = attrs[.link] as? URL {
+            resolved = url
+        } else if let text = attrs[.link] as? String {
+            if text.hasPrefix("file://") {
+                resolved = URL(string: text)
+            } else if text.hasPrefix("/") || text.hasPrefix("~") {
+                resolved = URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
+            }
+        }
+        if resolved == nil {
+            resolved = attrs[hermesContentBlockLinkAttribute] as? URL
+        }
+        guard let url = resolved, url.isFileURL else { return nil }
+        if attrs[.attachment] != nil {
+            let glyphIndex = lm.glyphIndexForCharacter(at: idx)
+            let glyphRect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: tc)
+            guard glyphRect.contains(containerPoint) else { return nil }
+        }
+        return url
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let url = fileURL(at: event) else { return super.menu(for: event) }
+        let menu = NSMenu()
+        let pathItem = NSMenuItem(title: "Copy Absolute Path", action: #selector(copyAbsolutePath(_:)), keyEquivalent: "")
+        pathItem.target = self
+        pathItem.representedObject = url
+        menu.addItem(pathItem)
+        let fileItem = NSMenuItem(title: "Copy File", action: #selector(copyFile(_:)), keyEquivalent: "")
+        fileItem.target = self
+        fileItem.representedObject = url
+        menu.addItem(fileItem)
+        return menu
+    }
+
+    @objc private func copyAbsolutePath(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        copyURLPathToPasteboard(url)
+    }
+
+    @objc private func copyFile(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        copyURLFileToPasteboard(url)
+    }
+}
+
+final class AttachmentChipButton: NSButton {
+    var fileURL: URL?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let url = fileURL, url.isFileURL else { return super.menu(for: event) }
+        let menu = NSMenu()
+        let pathItem = NSMenuItem(title: "Copy Absolute Path", action: #selector(copyAbsolutePath(_:)), keyEquivalent: "")
+        pathItem.target = self
+        pathItem.representedObject = url
+        menu.addItem(pathItem)
+        let fileItem = NSMenuItem(title: "Copy File", action: #selector(copyFile(_:)), keyEquivalent: "")
+        fileItem.target = self
+        fileItem.representedObject = url
+        menu.addItem(fileItem)
+        return menu
+    }
+
+    @objc private func copyAbsolutePath(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        copyURLPathToPasteboard(url)
+    }
+
+    @objc private func copyFile(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        copyURLFileToPasteboard(url)
     }
 }
 
@@ -1860,7 +1955,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if name.count > 28 {
                 name = String(name.prefix(14)) + "…" + String(name.suffix(10))
             }
-            let button = NSButton(title: "\(name)  ✕", target: self, action: #selector(removeAttachment(_:)))
+            let button = AttachmentChipButton(title: "\(name)  ✕", target: self, action: #selector(removeAttachment(_:)))
+            button.fileURL = url
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.font = NSFont.systemFont(ofSize: max(10, fontSize - 1))
