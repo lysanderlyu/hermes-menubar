@@ -72,6 +72,18 @@ enum RunState {
     case idle, running, done, stopped, failed
 }
 
+final class PanelTintView: NSView {
+    var tintAlpha: CGFloat = 0.20
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(tintAlpha).cgColor
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class DropBackgroundView: NSVisualEffectView {
     var onFilesDropped: (([URL]) -> Void)?
 
@@ -984,6 +996,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.wantsLayer = true
         background.layer?.cornerRadius = 14
         background.layer?.masksToBounds = true
+        let tint = PanelTintView(frame: background.bounds)
+        tint.autoresizingMask = [.width, .height]
+        tint.wantsLayer = true
+        tint.layer?.cornerRadius = 14
+        background.addSubview(tint)
         panel.contentView = background
 
         headerLabel = NSTextField(labelWithString: "Hermes")
