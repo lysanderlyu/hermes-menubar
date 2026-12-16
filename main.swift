@@ -470,6 +470,7 @@ final class SessionStore {
     var draft = ""
     var pendingAttachments: [URL] = []
     var customTitle: String?
+    var unreadDone = false
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -737,6 +738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let compact = custom.replacingOccurrences(of: "\n", with: " ")
             var title = compact.count > 16 ? String(compact.prefix(15)) + "…" : compact
             if item.isRunning { title += "  •" }
+            else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
             return title
         }
         var title = "Chat \(index + 1)"
@@ -750,6 +752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if !snippet.isEmpty { title = "\(index + 1)  \(snippet)" }
         }
         if item.isRunning { title += "  •" }
+        else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
         return title
     }
 
@@ -1010,33 +1013,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateUnreadBadge() {
         guard let button = statusItem.button else { return }
-        var title = ""
-        switch runState {
-        case .running:
-            title = queuedRequests.isEmpty ? "Running" : "Running +\(queuedRequests.count)"
-        case .done:
-            title = "Done"
-        case .stopped:
-            title = "Stopped"
-        case .failed:
-            title = "Error"
-        case .idle:
-            break
+        var runningParts: [String] = []
+        var doneParts: [String] = []
+        for (idx, item) in sessions.enumerated() {
+            let isActive = idx == currentIndex
+            let prefix = isActive ? "" : "\(idx + 1) "
+            if item.isRunning {
+                var part = prefix + "Running"
+                if isActive && !item.queuedRequests.isEmpty { part += " +\(item.queuedRequests.count)" }
+                runningParts.append(part)
+            } else if item.unreadDone || isActive {
+                let token: String
+                switch item.runState {
+                case .done: token = "Done"
+                case .stopped: token = "Stopped"
+                case .failed: token = "Error"
+                default: token = ""
+                }
+                if !token.isEmpty { doneParts.append(prefix + token) }
+            }
         }
-        if runState == .done && unreadCount > 0 {
-            title += " \(min(unreadCount, 99))"
-        }
+        var title = (runningParts + doneParts).joined(separator: " · ")
         if title.isEmpty && unreadCount > 0 {
             title = unreadCount > 99 ? "99+" : "\(unreadCount)"
         }
         button.title = title
-        switch runState {
-        case .running: button.toolTip = "Hermes is replying"
-        case .done: button.toolTip = "Hermes finished replying"
-        case .stopped: button.toolTip = "Hermes reply was interrupted"
-        case .failed: button.toolTip = "Hermes failed to reply"
-        case .idle: button.toolTip = "Hermes Bar"
-        }
+        let tipParts = runningParts + doneParts
+        button.toolTip = tipParts.isEmpty ? "Hermes Bar" : "Hermes: " + tipParts.joined(separator: ", ")
     }
 
     private func buildPanel() {
@@ -1583,10 +1586,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if unreadCount != 0 {
             unreadCount = 0
         }
+        session.unreadDone = false
         if runState != .running {
             runState = .idle
         }
         updateUnreadBadge()
+        updateSessionTabs()
         if previousApp == nil {
             let front = NSWorkspace.shared.frontmostApplication
             if front != NSRunningApplication.current {
@@ -1912,6 +1917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             stopWatchdog()
             sessions.append(SessionStore())
             currentIndex = sessions.count - 1
+            session.unreadDone = false
             messageRenderCache.removeAll()
         } else {
             sessionID = nil
@@ -1958,6 +1964,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         stopWatchdog()
         sessions.remove(at: currentIndex)
         currentIndex = min(currentIndex, sessions.count - 1)
+        session.unreadDone = false
         messageRenderCache.removeAll()
         hideSuggestions()
         inputField.stringValue = session.draft
@@ -1993,6 +2000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if revealTimer != nil { finishReveal() }
         stopWatchdog()
         currentIndex = index
+        session.unreadDone = false
         messageRenderCache.removeAll()
         hideSuggestions()
         inputField.stringValue = session.draft
@@ -2656,6 +2664,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             runState = status
             notifyReplyIfNeeded(force: suppressUI)
         }
+        if suppressUI || !panel.isVisible || !NSApp.isActive {
+            session.unreadDone = true
+        }
         activeAssistantIndex = nil
         activeRequest = nil
         interruptedRequest = false
@@ -2879,6 +2890,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.runState = .done
                 }
 
+                if self.suppressUI || !self.panel.isVisible || !NSApp.isActive {
+                    self.session.unreadDone = true
+                }
                 self.process = nil
                 self.activeAssistantIndex = nil
                 self.activeRequest = nil
