@@ -230,10 +230,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         transcript.textContainerInset = NSSize(width: 8, height: 8)
         transcript.isAutomaticQuoteSubstitutionEnabled = false
         transcript.isAutomaticDashSubstitutionEnabled = false
+        transcript.isHorizontallyResizable = false
+        transcript.isVerticallyResizable = true
+        transcript.autoresizingMask = [.width]
+        transcript.textContainer?.widthTracksTextView = true
+        transcript.textContainer?.lineFragmentPadding = 4
+        transcript.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
 
         let scroll = NSScrollView()
         scroll.documentView = transcript
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
@@ -877,6 +885,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 style.alignment = isUser ? .right : .left
                 style.lineSpacing = 2
                 style.paragraphSpacing = 4
+                style.lineBreakMode = .byWordWrapping
 
                 out.append(NSAttributedString(string: label + "\n", attributes: [
                     .font: labelFont,
@@ -930,6 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         baseStyle.alignment = alignment
         baseStyle.lineSpacing = 2
         baseStyle.paragraphSpacing = 4
+        baseStyle.lineBreakMode = .byWordWrapping
         parsed.addAttributes([
             .font: bodyFont,
             .foregroundColor: NSColor.labelColor,
@@ -953,6 +963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                         p.paragraphSpacingBefore = 3
                         p.paragraphSpacing = 3
+                        p.lineBreakMode = .byCharWrapping
                         parsed.addAttributes([
                             .font: NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular),
                             .foregroundColor: NSColor.labelColor,
