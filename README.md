@@ -19,7 +19,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Menu-bar unread count for replies completed while the panel was hidden; cleared when the panel opens.
 - Up/Down arrow keys scroll the conversation when slash suggestions are not open.
 - Multiple messages can be queued while Hermes is replying; they run in order.
-- While a turn is running, the header shows a spinner and the assistant bubble shows `Replying…` until streaming text arrives.
+- While a turn is running, the left assistant area shows `Replying…`; the `Hermes` label appears once text arrives.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements

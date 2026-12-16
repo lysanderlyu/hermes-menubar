@@ -260,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         fontUpButton.controlSize = .small
         fontUpButton.toolTip = "Larger text"
 
-        let headerStack = NSStackView(views: [headerLabel, statusLabel, spinner, NSView(), fontDownButton, fontUpButton, clearButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), fontDownButton, fontUpButton, clearButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -838,7 +838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeAssistantIndex = conversation.count - 1
         renderTranscript()
         setRunning(true)
-        statusLabel.stringValue = "Replying…"
+        statusLabel.stringValue = ""
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
@@ -1050,12 +1050,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 style.paragraphSpacing = 4
                 style.lineBreakMode = .byWordWrapping
 
-                out.append(NSAttributedString(string: label + "\n", attributes: [
-                    .font: labelFont,
-                    .foregroundColor: color,
-                    .paragraphStyle: style
-                ]))
                 if isUser {
+                    out.append(NSAttributedString(string: label + "\n", attributes: [
+                        .font: labelFont,
+                        .foregroundColor: color,
+                        .paragraphStyle: style
+                    ]))
                     out.append(NSAttributedString(string: text, attributes: [
                         .font: bodyFont,
                         .foregroundColor: NSColor.labelColor,
@@ -1068,13 +1068,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         .foregroundColor: NSColor.secondaryLabelColor,
                         .paragraphStyle: style
                     ]))
-                } else {
+                } else if !text.isEmpty {
+                    out.append(NSAttributedString(string: label + "\n", attributes: [
+                        .font: labelFont,
+                        .foregroundColor: color,
+                        .paragraphStyle: style
+                    ]))
                     out.append(renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment))
                 }
-                out.append(NSAttributedString(string: "\n\n", attributes: [
-                    .font: bodyFont,
-                    .paragraphStyle: style
-                ]))
+                if isUser || !text.isEmpty || (isRunning && activeAssistantIndex == index) {
+                    out.append(NSAttributedString(string: "\n\n", attributes: [
+                        .font: bodyFont,
+                        .paragraphStyle: style
+                    ]))
+                }
             }
         }
         transcript.textStorage?.setAttributedString(out)
@@ -1364,14 +1371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachButton.isEnabled = true
         clearButton.isEnabled = !running
         newSessionButton.isEnabled = !running
-        if running {
-            spinner.isHidden = false
-            spinner.startAnimation(nil)
-        } else {
-            spinner.stopAnimation(nil)
-            spinner.isHidden = true
-            panel.makeFirstResponder(inputField)
-        }
+        if !running { panel.makeFirstResponder(inputField) }
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
