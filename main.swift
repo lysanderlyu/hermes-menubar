@@ -27,6 +27,10 @@ struct PendingRequest {
     let imagePath: String?
 }
 
+enum RunState {
+    case idle, running, done, stopped, failed
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -57,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
+    private var runState: RunState = .idle
     private var panelReady = false
     private var queuedRequests: [PendingRequest] = []
     private var activeRequest: PendingRequest?
@@ -189,10 +194,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateUnreadBadge() {
         guard let button = statusItem.button else { return }
-        if unreadCount > 0 {
-            button.title = unreadCount > 99 ? "99+" : "\(unreadCount)"
-        } else {
-            button.title = ""
+        var title = ""
+        switch runState {
+        case .running:
+            title = queuedRequests.isEmpty ? "Running" : "Running +\(queuedRequests.count)"
+        case .done:
+            title = "Done"
+        case .stopped:
+            title = "Stopped"
+        case .failed:
+            title = "Error"
+        case .idle:
+            break
+        }
+        if runState == .done && unreadCount > 0 {
+            title += " \(min(unreadCount, 99))"
+        }
+        if title.isEmpty && unreadCount > 0 {
+            title = unreadCount > 99 ? "99+" : "\(unreadCount)"
+        }
+        button.title = title
+        switch runState {
+        case .running: button.toolTip = "Hermes is replying"
+        case .done: button.toolTip = "Hermes finished replying"
+        case .stopped: button.toolTip = "Hermes reply was interrupted"
+        case .failed: button.toolTip = "Hermes failed to reply"
+        case .idle: button.toolTip = "Hermes Bar (⌃⌥Space)"
         }
     }
 
@@ -535,8 +562,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func showPanel() {
         if unreadCount != 0 {
             unreadCount = 0
-            updateUnreadBadge()
         }
+        if runState != .running {
+            runState = .idle
+        }
+        updateUnreadBadge()
         if previousApp == nil {
             let front = NSWorkspace.shared.frontmostApplication
             if front != NSRunningApplication.current {
@@ -744,6 +774,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         conversation.removeAll()
         activeAssistantIndex = nil
         assistantText = ""
+        runState = .idle
+        updateUnreadBadge()
         statusLabel.stringValue = "Cleared"
         renderTranscript()
         saveState()
@@ -754,6 +786,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sessionID = nil
         conversation.removeAll()
         assistantText = ""
+        runState = .idle
+        updateUnreadBadge()
         queuedRequests.removeAll()
         activeRequest = nil
         activeAssistantIndex = nil
@@ -825,6 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if isRunning {
             queuedRequests.append(request)
             statusLabel.stringValue = "Queued (\(queuedRequests.count))"
+            updateUnreadBadge()
             return
         }
         startRequest(request)
@@ -838,6 +873,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeAssistantIndex = conversation.count - 1
         renderTranscript()
         setRunning(true)
+        runState = .running
+        updateUnreadBadge()
         statusLabel.stringValue = ""
 
         let tmp = FileManager.default.temporaryDirectory
@@ -850,6 +887,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             activeAssistantIndex = nil
             activeRequest = nil
+            runState = .failed
+            updateUnreadBadge()
             saveState()
             renderTranscript()
             finishOrNext()
@@ -931,13 +970,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         self.conversation[idx] = ("assistant", "(interrupted)")
                     }
                     self.statusLabel.stringValue = "Interrupted"
+                    self.runState = .stopped
                 } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                     let err = self.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
                     self.statusLabel.stringValue = "Failed: \(err.isEmpty ? "exit \(proc.terminationStatus)" : String(err.suffix(180)))"
+                    self.runState = .failed
                 } else if self.assistantText.isEmpty {
                     self.statusLabel.stringValue = "Done (no text)"
+                    self.runState = .done
                 } else {
                     self.statusLabel.stringValue = "Done"
+                    self.runState = .done
                 }
 
                 self.process = nil
@@ -946,6 +989,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.interruptedRequest = false
                 self.saveState()
                 self.renderTranscript()
+                self.updateUnreadBadge()
                 self.finishOrNext()
             }
         }
@@ -960,6 +1004,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             activeAssistantIndex = nil
             activeRequest = nil
             process = nil
+            runState = .failed
+            updateUnreadBadge()
             saveState()
             renderTranscript()
             finishOrNext()
