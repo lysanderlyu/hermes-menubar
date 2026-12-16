@@ -1,0 +1,716 @@
+[
+  {
+    "name": "approvals",
+    "description": "Show or set the persistent dangerous-command approval mode",
+    "category": "Configuration",
+    "argsHint": "[manual|smart|off]",
+    "aliases": []
+  },
+  {
+    "name": "autoprune",
+    "description": "Turn automatic pruning of old sessions on or off",
+    "category": "Configuration",
+    "argsHint": "[on|off|later|status]",
+    "aliases": []
+  },
+  {
+    "name": "battery",
+    "description": "Toggle a color-coded battery indicator in the status bar",
+    "category": "Configuration",
+    "argsHint": "[on|off|status]",
+    "aliases": []
+  },
+  {
+    "name": "busy",
+    "description": "Control how messages behave while Hermes is working",
+    "category": "Configuration",
+    "argsHint": "[queue|steer|interrupt|status]",
+    "aliases": []
+  },
+  {
+    "name": "codex-runtime",
+    "description": "Toggle codex app-server runtime for OpenAI/Codex models",
+    "category": "Configuration",
+    "argsHint": "[auto|codex_app_server]",
+    "aliases": [
+      "codex_runtime"
+    ]
+  },
+  {
+    "name": "config",
+    "description": "Show current configuration",
+    "category": "Configuration",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "export",
+    "description": "Export a profile (config, skills, theme) to a shareable archive",
+    "category": "Configuration",
+    "argsHint": "[profile] [-o output.tar.gz]",
+    "aliases": []
+  },
+  {
+    "name": "fast",
+    "description": "Fast mode — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)",
+    "category": "Configuration",
+    "argsHint": "[normal|fast|auto|cold|ultrafast|status] [--global]",
+    "aliases": []
+  },
+  {
+    "name": "focus",
+    "description": "Toggle focus view — show only your prompt and the final response",
+    "category": "Configuration",
+    "argsHint": "[on|off|status]",
+    "aliases": []
+  },
+  {
+    "name": "footer",
+    "description": "Toggle gateway runtime-metadata footer on final replies",
+    "category": "Configuration",
+    "argsHint": "[on|off|status]",
+    "aliases": []
+  },
+  {
+    "name": "import",
+    "description": "Import a shared profile archive as a new profile",
+    "category": "Configuration",
+    "argsHint": "<archive.tar.gz> [--name <name>]",
+    "aliases": []
+  },
+  {
+    "name": "indicator",
+    "description": "Pick the TUI busy-indicator style",
+    "category": "Configuration",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "model",
+    "description": "Switch model (session-scoped; --global to persist)",
+    "category": "Configuration",
+    "argsHint": "[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh]",
+    "aliases": []
+  },
+  {
+    "name": "personality",
+    "description": "Set a predefined personality",
+    "category": "Configuration",
+    "argsHint": "[name]",
+    "aliases": []
+  },
+  {
+    "name": "reasoning",
+    "description": "Manage reasoning effort and display",
+    "category": "Configuration",
+    "argsHint": "[level|show|hide|full|clamp] [--global]",
+    "aliases": []
+  },
+  {
+    "name": "skin",
+    "description": "Show or change the display skin/theme",
+    "category": "Configuration",
+    "argsHint": "[name]",
+    "aliases": []
+  },
+  {
+    "name": "statusbar",
+    "description": "Toggle the context/model status bar",
+    "category": "Configuration",
+    "argsHint": "",
+    "aliases": [
+      "sb"
+    ]
+  },
+  {
+    "name": "timestamps",
+    "description": "Toggle [HH:MM] timestamps on messages and /history",
+    "category": "Configuration",
+    "argsHint": "[on|off|status]",
+    "aliases": [
+      "ts"
+    ]
+  },
+  {
+    "name": "verbose",
+    "description": "Cycle tool progress display: off -> new -> all -> verbose",
+    "category": "Configuration",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "voice",
+    "description": "Toggle voice mode",
+    "category": "Configuration",
+    "argsHint": "[on|off|tts|status]",
+    "aliases": []
+  },
+  {
+    "name": "wake",
+    "description": "Toggle the 'Hey Hermes' wake word listener",
+    "category": "Configuration",
+    "argsHint": "[on|off|status]",
+    "aliases": []
+  },
+  {
+    "name": "yolo",
+    "description": "Toggle YOLO mode (skip all dangerous command approvals)",
+    "category": "Configuration",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "quit",
+    "description": "Exit the CLI (use --delete to also remove session history)",
+    "category": "Exit",
+    "argsHint": "[--delete]",
+    "aliases": [
+      "exit"
+    ]
+  },
+  {
+    "name": "copy",
+    "description": "Copy the last assistant response to clipboard",
+    "category": "Info",
+    "argsHint": "[number]",
+    "aliases": []
+  },
+  {
+    "name": "debug",
+    "description": "Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links",
+    "category": "Info",
+    "argsHint": "[upload|nous upload|local]",
+    "aliases": []
+  },
+  {
+    "name": "diff",
+    "description": "Show git changes in the working directory",
+    "category": "Info",
+    "argsHint": "[staged|all|session] [--stat] [path...]",
+    "aliases": []
+  },
+  {
+    "name": "help",
+    "description": "Show available commands (/help skills lists skill commands, /help <text> filters)",
+    "category": "Info",
+    "argsHint": "[skills|<filter>]",
+    "aliases": []
+  },
+  {
+    "name": "image",
+    "description": "Attach a local image file for your next prompt",
+    "category": "Info",
+    "argsHint": "<path>",
+    "aliases": []
+  },
+  {
+    "name": "insights",
+    "description": "Show usage insights and analytics",
+    "category": "Info",
+    "argsHint": "[days]",
+    "aliases": []
+  },
+  {
+    "name": "login",
+    "description": "Sign in with a Nous account (keeps your connectors)",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "palette",
+    "description": "Open the fuzzy command palette (also Ctrl+P)",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "paste",
+    "description": "Attach clipboard image from your clipboard",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "platforms",
+    "description": "Show gateway/messaging platform status",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": [
+      "gateway"
+    ]
+  },
+  {
+    "name": "profile",
+    "description": "Show active profile name and home directory",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "subscription",
+    "description": "View your Nous plan and change it in the browser",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": [
+      "upgrade"
+    ]
+  },
+  {
+    "name": "topup",
+    "description": "Show your Nous balance and manage billing on the portal",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "update",
+    "description": "Update Hermes Agent to the latest version",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "usage",
+    "description": "Show token usage and rate limits; `reset` redeems a banked Codex limit reset",
+    "category": "Info",
+    "argsHint": "[reset [--force]]",
+    "aliases": []
+  },
+  {
+    "name": "version",
+    "description": "Show Hermes Agent version",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": [
+      "v"
+    ]
+  },
+  {
+    "name": "whoami",
+    "description": "Show your slash command access (admin / user)",
+    "category": "Info",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "agents",
+    "description": "Show active agents and running tasks",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": [
+      "tasks"
+    ]
+  },
+  {
+    "name": "bg",
+    "description": "Run a prompt in a separate background session",
+    "category": "Session",
+    "argsHint": "<prompt>",
+    "aliases": []
+  },
+  {
+    "name": "branch",
+    "description": "Branch the current session (new thread on Discord/Telegram/Slack/Matrix; --here stays here)",
+    "category": "Session",
+    "argsHint": "[--here] [name]",
+    "aliases": [
+      "fork"
+    ]
+  },
+  {
+    "name": "btw",
+    "description": "Ask a side question about the current conversation without interrupting it",
+    "category": "Session",
+    "argsHint": "<question>",
+    "aliases": []
+  },
+  {
+    "name": "clear",
+    "description": "Clear screen and start a new session",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "compress",
+    "description": "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)",
+    "category": "Session",
+    "argsHint": "[here [N] | focus topic | --preview|--dry-run]",
+    "aliases": [
+      "compact"
+    ]
+  },
+  {
+    "name": "context",
+    "description": "Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput",
+    "category": "Session",
+    "argsHint": "[all]",
+    "aliases": [
+      "ctx"
+    ]
+  },
+  {
+    "name": "egress",
+    "description": "Show Docker egress proxy status",
+    "category": "Session",
+    "argsHint": "[status]",
+    "aliases": []
+  },
+  {
+    "name": "goal",
+    "description": "Set a standing goal Hermes works on across turns until achieved",
+    "category": "Session",
+    "argsHint": "[text | -- <text> | draft <text> | show | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]",
+    "aliases": []
+  },
+  {
+    "name": "handoff",
+    "description": "Hand off this session to a messaging platform (Telegram, Discord, etc.)",
+    "category": "Session",
+    "argsHint": "<platform>",
+    "aliases": []
+  },
+  {
+    "name": "heartbeat",
+    "description": "Set a recurring prompt that re-enters this session when idle",
+    "category": "Session",
+    "argsHint": "[every <interval> <prompt> | status | pause | resume | clear]",
+    "aliases": [
+      "hb"
+    ]
+  },
+  {
+    "name": "history",
+    "description": "Show conversation history",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "journey",
+    "description": "Open the learning journey timeline",
+    "category": "Session",
+    "argsHint": "[list|delete <id>|edit <id>]",
+    "aliases": [
+      "learning",
+      "memory-graph"
+    ]
+  },
+  {
+    "name": "loop",
+    "description": "Re-run a prompt on a recurring interval in this session",
+    "category": "Session",
+    "argsHint": "[interval] <prompt> [--times N] [--until <condition>] | status | pause | resume | stop",
+    "aliases": [
+      "proactive"
+    ]
+  },
+  {
+    "name": "moa",
+    "description": "Run one prompt through the default Mixture of Agents preset, then restore your model",
+    "category": "Session",
+    "argsHint": "<prompt>",
+    "aliases": []
+  },
+  {
+    "name": "new",
+    "description": "Start a new session (fresh session ID + history)",
+    "category": "Session",
+    "argsHint": "[name]",
+    "aliases": [
+      "reset"
+    ]
+  },
+  {
+    "name": "plan",
+    "description": "Write a markdown implementation plan to .hermes/plans/ without executing anything",
+    "category": "Session",
+    "argsHint": "[task]",
+    "aliases": []
+  },
+  {
+    "name": "prompt",
+    "description": "Compose your next prompt in $EDITOR (markdown), then send it",
+    "category": "Session",
+    "argsHint": "[initial text]",
+    "aliases": [
+      "compose"
+    ]
+  },
+  {
+    "name": "queue",
+    "description": "Queue a prompt for the next turn, or list/edit/rm/move/clear queued prompts",
+    "category": "Session",
+    "argsHint": "[<prompt>|list|edit N <prompt>|rm N|move A B|clear]",
+    "aliases": [
+      "q"
+    ]
+  },
+  {
+    "name": "redraw",
+    "description": "Force a full UI repaint (recovers from terminal drift)",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "refine",
+    "description": "Review this conversation now and save lessons to memory/skills",
+    "category": "Session",
+    "argsHint": "[focus instructions]",
+    "aliases": []
+  },
+  {
+    "name": "resume",
+    "description": "Resume a previously-named session",
+    "category": "Session",
+    "argsHint": "[name]",
+    "aliases": []
+  },
+  {
+    "name": "retry",
+    "description": "Retry the last message (resend to agent)",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "review",
+    "description": "Spawn an independent subagent to review the work just discussed (PR, code, docs)",
+    "category": "Session",
+    "argsHint": "[review instructions]",
+    "aliases": []
+  },
+  {
+    "name": "rewind",
+    "description": "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)",
+    "category": "Session",
+    "argsHint": "[N | fork N]",
+    "aliases": []
+  },
+  {
+    "name": "rollback",
+    "description": "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)",
+    "category": "Session",
+    "argsHint": "[number] [--all]",
+    "aliases": []
+  },
+  {
+    "name": "save",
+    "description": "Export the current conversation (bare /save shows usage)",
+    "category": "Session",
+    "argsHint": "<json|md|html> [filename] [redact]",
+    "aliases": []
+  },
+  {
+    "name": "sessions",
+    "description": "Browse and resume previous sessions",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "snapshot",
+    "description": "Create or restore state snapshots of Hermes config/state",
+    "category": "Session",
+    "argsHint": "[create|restore <id>|prune]",
+    "aliases": [
+      "snap"
+    ]
+  },
+  {
+    "name": "status",
+    "description": "Show session, model, token, and context info",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "steer",
+    "description": "Inject a message after the next tool call without interrupting",
+    "category": "Session",
+    "argsHint": "<prompt>",
+    "aliases": [
+      "s"
+    ]
+  },
+  {
+    "name": "stop",
+    "description": "Kill all running background processes",
+    "category": "Session",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "subgoal",
+    "description": "Add or manage extra criteria on the active goal",
+    "category": "Session",
+    "argsHint": "[text | remove N | clear]",
+    "aliases": []
+  },
+  {
+    "name": "title",
+    "description": "Set a title for the current session",
+    "category": "Session",
+    "argsHint": "[name]",
+    "aliases": []
+  },
+  {
+    "name": "undo",
+    "description": "Back up N user turns and re-prompt (default 1)",
+    "category": "Session",
+    "argsHint": "[N]",
+    "aliases": []
+  },
+  {
+    "name": "worktree",
+    "description": "Show, list, create, or prune isolated git worktrees",
+    "category": "Session",
+    "argsHint": "[new [name]|list|prune [--dry-run]]",
+    "aliases": []
+  },
+  {
+    "name": "blueprint",
+    "description": "Set up an automation from a blueprint template",
+    "category": "Tools & Skills",
+    "argsHint": "[name] [slot=value ...]",
+    "aliases": [
+      "bp"
+    ]
+  },
+  {
+    "name": "browser",
+    "description": "Connect browser tools to your live Chromium-family browser via CDP",
+    "category": "Tools & Skills",
+    "argsHint": "[connect|disconnect|status]",
+    "aliases": []
+  },
+  {
+    "name": "bundles",
+    "description": "List skill bundles (aliases /<name> for multiple skills)",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "cron",
+    "description": "Manage scheduled tasks",
+    "category": "Tools & Skills",
+    "argsHint": "[subcommand]",
+    "aliases": []
+  },
+  {
+    "name": "curator",
+    "description": "Background skill maintenance (status, run, pin, archive, list-archived)",
+    "category": "Tools & Skills",
+    "argsHint": "[subcommand]",
+    "aliases": []
+  },
+  {
+    "name": "hatch",
+    "description": "Generate a new petdex pet from a description",
+    "category": "Tools & Skills",
+    "argsHint": "[description]",
+    "aliases": [
+      "generate-pet"
+    ]
+  },
+  {
+    "name": "init",
+    "description": "Generate or update AGENTS.md project instructions from a repo scan",
+    "category": "Tools & Skills",
+    "argsHint": "[notes]",
+    "aliases": []
+  },
+  {
+    "name": "kanban",
+    "description": "Multi-profile collaboration board (tasks, links, comments)",
+    "category": "Tools & Skills",
+    "argsHint": "[subcommand]",
+    "aliases": []
+  },
+  {
+    "name": "learn",
+    "description": "Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)",
+    "category": "Tools & Skills",
+    "argsHint": "<what to learn from>",
+    "aliases": []
+  },
+  {
+    "name": "memory",
+    "description": "Review pending memory writes / toggle the approval gate",
+    "category": "Tools & Skills",
+    "argsHint": "[pending|approve|reject|approval] [id|on|off]",
+    "aliases": []
+  },
+  {
+    "name": "pet",
+    "description": "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)",
+    "category": "Tools & Skills",
+    "argsHint": "[toggle|list|scale <n>|<slug>]",
+    "aliases": []
+  },
+  {
+    "name": "plugins",
+    "description": "List installed plugins and their status",
+    "category": "Tools & Skills",
+    "argsHint": "[update|auto-update [on|off]]",
+    "aliases": []
+  },
+  {
+    "name": "reload",
+    "description": "Reload .env variables into the running session",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "reload-mcp",
+    "description": "Reload MCP servers from config",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": [
+      "reload_mcp"
+    ]
+  },
+  {
+    "name": "reload-skills",
+    "description": "Re-scan ~/.hermes/skills/ for newly installed or removed skills",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": [
+      "reload_skills"
+    ]
+  },
+  {
+    "name": "skills",
+    "description": "Search, install, inspect, or manage skills",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": []
+  },
+  {
+    "name": "suggestions",
+    "description": "Review suggested automations (accept/dismiss)",
+    "category": "Tools & Skills",
+    "argsHint": "[accept|dismiss N | catalog]",
+    "aliases": [
+      "suggest"
+    ]
+  },
+  {
+    "name": "tools",
+    "description": "Manage tools: /tools [list|disable|enable] [name...]",
+    "category": "Tools & Skills",
+    "argsHint": "[list|disable|enable] [name...]",
+    "aliases": []
+  },
+  {
+    "name": "toolsets",
+    "description": "List available toolsets",
+    "category": "Tools & Skills",
+    "argsHint": "",
+    "aliases": []
+  }
+]

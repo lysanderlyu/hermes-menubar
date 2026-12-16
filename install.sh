@@ -44,6 +44,9 @@ fi
 if [ -f "AppIcon.icns" ]; then
   cp "AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
+if [ -f "commands.json" ]; then
+  cp "commands.json" "$APP_DIR/Contents/Resources/commands.json"
+fi
 
 swiftc -swift-version 5 "main.swift" \
   -o "$APP_DIR/Contents/MacOS/$APP_NAME.new" \

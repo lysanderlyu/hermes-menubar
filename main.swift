@@ -8,7 +8,15 @@ final class HermesPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+struct SlashCommand: Decodable {
+    let name: String
+    let description: String
+    let category: String
+    let argsHint: String
+    let aliases: [String]
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
     private var transcript: NSTextView!
@@ -35,6 +43,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
 
+    private var slashCommands: [SlashCommand] = []
+    private var filteredCommands: [SlashCommand] = []
+    private var suggestionsScroll: NSScrollView!
+    private var suggestionsTable: NSTableView!
+    private var suggestionHeight: NSLayoutConstraint!
+    private var suggestionsVisible = false
+    private var selectedSuggestion = 0
+
     private var hermesPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ProcessInfo.processInfo.environment
@@ -54,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let saved = UserDefaults.standard.object(forKey: "HermesBarFontSize") as? Double {
             fontSize = min(max(CGFloat(saved), 11), 20)
         }
+        loadSlashCommands()
         buildStatusItem()
         buildPanel()
         registerHotKey()
@@ -179,6 +196,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
+        suggestionsTable = NSTableView()
+        suggestionsTable.headerView = nil
+        suggestionsTable.rowHeight = 36
+        suggestionsTable.intercellSpacing = NSSize(width: 0, height: 1)
+        suggestionsTable.selectionHighlightStyle = .regular
+        suggestionsTable.backgroundColor = .clear
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("command"))
+        column.resizingMask = .autoresizingMask
+        suggestionsTable.addTableColumn(column)
+        suggestionsTable.dataSource = self
+        suggestionsTable.delegate = self
+        suggestionsTable.target = self
+        suggestionsTable.action = #selector(suggestionClicked)
+
+        suggestionsScroll = NSScrollView()
+        suggestionsScroll.documentView = suggestionsTable
+        suggestionsScroll.hasVerticalScroller = true
+        suggestionsScroll.drawsBackground = false
+        suggestionsScroll.isHidden = true
+        suggestionsScroll.translatesAutoresizingMaskIntoConstraints = false
+
         attachmentLabel = NSTextField(labelWithString: "")
         attachmentLabel.font = NSFont.systemFont(ofSize: 11)
         attachmentLabel.textColor = .secondaryLabelColor
@@ -212,6 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         background.addSubview(headerStack)
         background.addSubview(scroll)
+        background.addSubview(suggestionsScroll)
         background.addSubview(attachmentLabel)
         background.addSubview(inputStack)
 
@@ -223,7 +262,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
             scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
-            scroll.bottomAnchor.constraint(equalTo: attachmentLabel.topAnchor, constant: -6),
+            scroll.bottomAnchor.constraint(equalTo: suggestionsScroll.topAnchor, constant: -4),
+
+            suggestionsScroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
+            suggestionsScroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
+            suggestionsScroll.bottomAnchor.constraint(equalTo: attachmentLabel.topAnchor, constant: -4),
 
             attachmentLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             attachmentLabel.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
@@ -234,6 +277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             inputStack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
             inputStack.heightAnchor.constraint(equalToConstant: 32)
         ])
+        suggestionHeight = suggestionsScroll.heightAnchor.constraint(equalToConstant: 0)
+        suggestionHeight.isActive = true
 
         renderTranscript()
         positionPanel()
@@ -256,7 +301,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 && self?.panel.isVisible == true {
-                self?.hidePanel()
+                if self?.suggestionsVisible == true {
+                    self?.hideSuggestions()
+                } else {
+                    self?.hidePanel()
+                }
                 return nil
             }
             return event
@@ -389,6 +438,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         restorePreviousApp()
     }
 
+    // MARK: - Slash commands
+
+    private func loadSlashCommands() {
+        guard let url = Bundle.main.url(forResource: "commands", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let commands = try? JSONDecoder().decode([SlashCommand].self, from: data) else { return }
+        slashCommands = commands
+    }
+
+    private func updateSuggestions() {
+        let text = inputField.stringValue
+        guard text.hasPrefix("/"), !text.contains(where: { $0.isWhitespace }) else {
+            hideSuggestions()
+            return
+        }
+        let prefix = String(text.dropFirst()).lowercased()
+        let matches = slashCommands.filter { cmd in
+            if prefix.isEmpty { return true }
+            if cmd.name.lowercased().hasPrefix(prefix) { return true }
+            return cmd.aliases.contains { $0.lowercased().hasPrefix(prefix) }
+        }
+        if matches.isEmpty {
+            hideSuggestions()
+            return
+        }
+        filteredCommands = matches
+        selectedSuggestion = 0
+        suggestionsTable.reloadData()
+        suggestionsTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        suggestionsTable.scrollRowToVisible(0)
+        suggestionsScroll.isHidden = false
+        suggestionsVisible = true
+        suggestionHeight.constant = 176
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func hideSuggestions() {
+        guard suggestionsVisible || !suggestionsScroll.isHidden else { return }
+        suggestionsVisible = false
+        suggestionHeight.constant = 0
+        suggestionsScroll.isHidden = true
+        filteredCommands = []
+        suggestionsTable.reloadData()
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func completeSuggestion() {
+        guard suggestionsVisible, selectedSuggestion >= 0, selectedSuggestion < filteredCommands.count else { return }
+        let cmd = filteredCommands[selectedSuggestion]
+        inputField.stringValue = "/" + cmd.name + " "
+        hideSuggestions()
+        panel.makeFirstResponder(inputField)
+        if let editor = inputField.currentEditor() {
+            editor.selectedRange = NSRange(location: (inputField.stringValue as NSString).length, length: 0)
+        }
+    }
+
+    private func moveSuggestion(_ delta: Int) {
+        guard suggestionsVisible, !filteredCommands.isEmpty else { return }
+        let next = min(max(selectedSuggestion + delta, 0), filteredCommands.count - 1)
+        selectedSuggestion = next
+        suggestionsTable.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        suggestionsTable.scrollRowToVisible(next)
+    }
+
+    @objc private func suggestionClicked() {
+        let row = suggestionsTable.clickedRow
+        guard row >= 0, row < filteredCommands.count else { return }
+        selectedSuggestion = row
+        completeSuggestion()
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        filteredCommands.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < filteredCommands.count else { return nil }
+        let id = NSUserInterfaceItemIdentifier("CommandCell")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            let c = NSTableCellView()
+            c.identifier = id
+            let tf = NSTextField(labelWithString: "")
+            tf.identifier = NSUserInterfaceItemIdentifier("commandText")
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            tf.lineBreakMode = .byTruncatingTail
+            tf.cell?.usesSingleLineMode = true
+            c.textField = tf
+            c.addSubview(tf)
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 6),
+                tf.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -6),
+                tf.centerYAnchor.constraint(equalTo: c.centerYAnchor)
+            ])
+            cell = c
+        }
+        let cmd = filteredCommands[row]
+        let attr = NSMutableAttributedString(
+            string: "/" + cmd.name,
+            attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.labelColor
+            ]
+        )
+        if !cmd.argsHint.isEmpty {
+            attr.append(NSAttributedString(string: " " + cmd.argsHint, attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+        }
+        attr.append(NSAttributedString(string: "  —  " + cmd.description, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]))
+        if !cmd.aliases.isEmpty {
+            attr.append(NSAttributedString(string: "  (" + cmd.aliases.map { "/" + $0 }.joined(separator: ", ") + ")", attributes: [
+                .font: NSFont.systemFont(ofSize: 10),
+                .foregroundColor: NSColor.tertiaryLabelColor
+            ]))
+        }
+        cell.textField?.attributedStringValue = attr
+        return cell
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        updateSuggestions()
+    }
+
     // MARK: - Actions
 
     @objc private func newSession() {
@@ -400,6 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.stringValue = "New chat"
         renderTranscript()
         inputField.stringValue = ""
+        hideSuggestions()
         panel.makeFirstResponder(inputField)
     }
 
@@ -443,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         assistantText = ""
         renderTranscript()
         inputField.stringValue = ""
+        hideSuggestions()
         setRunning(true)
 
         let tmp = FileManager.default.temporaryDirectory
@@ -770,6 +952,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     // MARK: - Input
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if suggestionsVisible {
+            switch commandSelector {
+            case #selector(NSResponder.moveDown(_:)):
+                moveSuggestion(1)
+                return true
+            case #selector(NSResponder.moveUp(_:)):
+                moveSuggestion(-1)
+                return true
+            case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertNewline(_:)):
+                completeSuggestion()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                hideSuggestions()
+                return true
+            default:
+                break
+            }
+        }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             sendMessage()
             return true
