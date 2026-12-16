@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var newSessionButton: NSButton!
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
+    private var spinner: NSProgressIndicator!
     private var attachmentLabel: NSTextField!
 
     private var hotKeyRef: EventHotKeyRef?
@@ -232,6 +233,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
+        spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.isHidden = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
         newSessionButton = NSButton(title: "New chat", target: self, action: #selector(newSession))
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
@@ -245,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         fontUpButton.controlSize = .small
         fontUpButton.toolTip = "Larger text"
 
-        let headerStack = NSStackView(views: [headerLabel, statusLabel, NSView(), fontDownButton, fontUpButton, newSessionButton])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, spinner, NSView(), fontDownButton, fontUpButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -799,7 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeAssistantIndex = conversation.count - 1
         renderTranscript()
         setRunning(true)
-        statusLabel.stringValue = "Thinking…"
+        statusLabel.stringValue = "Replying…"
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
@@ -999,7 +1009,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .foregroundColor: NSColor.secondaryLabelColor
             ]))
         } else {
-            for (role, text) in conversation {
+            for (index, item) in conversation.enumerated() {
+                let role = item.0
+                let text = item.1
                 let isUser = role == "user"
                 let label = isUser ? "You" : "Hermes"
                 let color: NSColor = isUser ? .controlAccentColor : .secondaryLabelColor
@@ -1018,6 +1030,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     out.append(NSAttributedString(string: text, attributes: [
                         .font: bodyFont,
                         .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: style
+                    ]))
+                } else if text.isEmpty && isRunning && activeAssistantIndex == index {
+                    let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
+                    out.append(NSAttributedString(string: "Replying…", attributes: [
+                        .font: italic,
+                        .foregroundColor: NSColor.secondaryLabelColor,
                         .paragraphStyle: style
                     ]))
                 } else {
@@ -1082,14 +1101,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             .foregroundColor: NSColor.labelColor
                         ], range: range)
                     } else if kind.hasPrefix("codeBlock") {
-                        let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-                        p.paragraphSpacingBefore = 3
-                        p.paragraphSpacing = 3
+                        let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+                        let p = NSMutableParagraphStyle()
+                        p.alignment = .left
+                        p.lineSpacing = 3
+                        p.paragraphSpacing = 0
+                        p.paragraphSpacingBefore = 0
                         p.lineBreakMode = .byCharWrapping
+                        p.firstLineHeadIndent = 8
+                        p.headIndent = 8
+                        p.tailIndent = -8
+                        let charW = (" " as NSString).size(withAttributes: [.font: mono]).width
+                        p.tabStops = (1...10).map { NSTextTab(textAlignment: .left, location: CGFloat($0) * charW * 4) }
+                        p.defaultTabInterval = charW * 4
+                        let box = NSTextBlock()
+                        box.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06)
+                        box.setWidth(8, type: .absolute, for: .padding, edge: .minX)
+                        box.setWidth(8, type: .absolute, for: .padding, edge: .maxX)
+                        box.setWidth(6, type: .absolute, for: .padding, edge: .minY)
+                        box.setWidth(6, type: .absolute, for: .padding, edge: .maxY)
+                        box.setWidth(3, type: .absolute, for: .border, edge: .minX)
+                        box.setBorderColor(NSColor.labelColor.withAlphaComponent(0.15), for: .minX)
+                        p.textBlocks = [box]
                         parsed.addAttributes([
-                            .font: NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular),
+                            .font: mono,
                             .foregroundColor: NSColor.labelColor,
-                            .backgroundColor: NSColor.labelColor.withAlphaComponent(0.08),
                             .paragraphStyle: p
                         ], range: range)
                     } else if kind.hasPrefix("listItem") {
@@ -1177,7 +1213,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputField.isEnabled = true
         attachButton.isEnabled = true
         newSessionButton.isEnabled = !running
-        if !running { panel.makeFirstResponder(inputField) }
+        if running {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            panel.makeFirstResponder(inputField)
+        }
     }
 
     // MARK: - Notifications
