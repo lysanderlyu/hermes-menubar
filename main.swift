@@ -147,6 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.showPanel()
             }
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[idx + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.saveSnapshot(to: path)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+            }
+        }
     }
 
     // MARK: - UI
@@ -186,6 +193,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
            last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // A previous reply was interrupted; resume may be stuck in "running" state.
             sessionID = nil
+        }
+    }
+
+    private func saveSnapshot(to path: String) {
+        guard let view = panel.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let bounds = view.bounds
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        view.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
     }
 
