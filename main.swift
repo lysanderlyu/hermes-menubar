@@ -288,7 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
-    private var attachmentLabel: NSTextField!
+    private var attachmentBar: NSStackView!
+    private var attachmentHeight: NSLayoutConstraint!
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
@@ -917,12 +918,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         suggestionsScroll.isHidden = true
         suggestionsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        attachmentLabel = NSTextField(labelWithString: "")
-        attachmentLabel.font = NSFont.systemFont(ofSize: 11)
-        attachmentLabel.textColor = .secondaryLabelColor
-        attachmentLabel.isHidden = true
-        attachmentLabel.lineBreakMode = .byTruncatingMiddle
-        attachmentLabel.translatesAutoresizingMaskIntoConstraints = false
+        attachmentBar = NSStackView()
+        attachmentBar.orientation = .horizontal
+        attachmentBar.alignment = .centerY
+        attachmentBar.spacing = 6
+        attachmentBar.isHidden = true
+        attachmentBar.translatesAutoresizingMaskIntoConstraints = false
 
         attachButton = NSButton(image: NSImage(systemSymbolName: "paperclip", accessibilityDescription: "Attach")!, target: self, action: #selector(chooseAttachments))
         attachButton.bezelStyle = .rounded
@@ -957,7 +958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.addSubview(headerStack)
         background.addSubview(scroll)
         background.addSubview(suggestionsScroll)
-        background.addSubview(attachmentLabel)
+        background.addSubview(attachmentBar)
         background.addSubview(inputStack)
 
         NSLayoutConstraint.activate([
@@ -977,11 +978,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
             suggestionsScroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
             suggestionsScroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
-            suggestionsScroll.bottomAnchor.constraint(equalTo: attachmentLabel.topAnchor, constant: -4),
+            suggestionsScroll.bottomAnchor.constraint(equalTo: attachmentBar.topAnchor, constant: -4),
 
-            attachmentLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            attachmentLabel.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
-            attachmentLabel.bottomAnchor.constraint(equalTo: inputStack.topAnchor, constant: -4),
+            attachmentBar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            attachmentBar.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -14),
+            attachmentBar.bottomAnchor.constraint(equalTo: inputStack.topAnchor, constant: -4),
 
             inputStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 12),
             inputStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -12),
@@ -990,6 +991,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ])
         inputHeight = inputStack.heightAnchor.constraint(equalToConstant: 32)
         inputHeight.isActive = true
+        attachmentHeight = attachmentBar.heightAnchor.constraint(equalToConstant: 0)
+        attachmentHeight.isActive = true
         suggestionHeight = suggestionsScroll.heightAnchor.constraint(equalToConstant: 0)
         suggestionHeight.isActive = true
 
@@ -1016,7 +1019,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let regular = NSFont.systemFont(ofSize: fontSize)
         headerLabel.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         statusLabel.font = regular
-        attachmentLabel.font = regular
         inputField.font = regular
         clearButton.font = regular
         newSessionButton.font = regular
@@ -1028,6 +1030,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             table.reloadData()
         }
         updateInputHeight()
+        updateAttachmentLabel()
         messageRenderCache.removeAll()
         renderTranscript()
     }
@@ -1741,14 +1744,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func updateAttachmentLabel() {
-        if attachments.isEmpty {
-            attachmentLabel.isHidden = true
-            attachmentLabel.stringValue = ""
-        } else {
-            attachmentLabel.isHidden = false
-            let names = attachments.map { $0.lastPathComponent }.joined(separator: ", ")
-            attachmentLabel.stringValue = "Attached: \(names)"
+        guard attachmentBar != nil else { return }
+        for view in attachmentBar.arrangedSubviews {
+            attachmentBar.removeArrangedSubview(view)
+            view.removeFromSuperview()
         }
+        if attachments.isEmpty {
+            attachmentBar.isHidden = true
+            attachmentHeight?.constant = 0
+            return
+        }
+        attachmentBar.isHidden = false
+        attachmentHeight?.constant = 22
+        for (idx, url) in attachments.enumerated() {
+            var name = url.lastPathComponent
+            if name.count > 28 {
+                name = String(name.prefix(14)) + "…" + String(name.suffix(10))
+            }
+            let button = NSButton(title: "\(name)  ✕", target: self, action: #selector(removeAttachment(_:)))
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = NSFont.systemFont(ofSize: max(10, fontSize - 1))
+            button.tag = idx
+            button.toolTip = "Remove \(url.lastPathComponent)"
+            attachmentBar.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func removeAttachment(_ sender: NSButton) {
+        guard sender.tag >= 0, sender.tag < attachments.count else { return }
+        attachments.remove(at: sender.tag)
+        updateAttachmentLabel()
+        panel.makeFirstResponder(inputField)
     }
 
     @objc private func sendMessage() {
@@ -3524,12 +3551,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return true
         } else if commandSelector == #selector(NSResponder.moveDown(_:)) {
             scrollTranscript(by: fontSize * 2)
-            return true
-        }
-        if commandSelector == #selector(NSResponder.deleteBackward(_:)),
-           inputField.stringValue.isEmpty, !attachments.isEmpty {
-            attachments.removeLast()
-            updateAttachmentLabel()
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
