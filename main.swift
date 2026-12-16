@@ -732,6 +732,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             defer: false)
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
         panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -749,7 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             self?.attachFiles(urls)
             if let self { self.panel.makeFirstResponder(self.inputField) }
         }
-        background.material = .popover
+        background.material = .underWindowBackground
         background.blendingMode = .behindWindow
         background.state = .active
         background.wantsLayer = true
