@@ -36,8 +36,11 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "$APP_DIR/Contents/MacOS"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "Info.plist" "$APP_DIR/Contents/Info.plist"
+if [ -f "avatar.png" ]; then
+  cp "avatar.png" "$APP_DIR/Contents/Resources/avatar.png"
+fi
 
 swiftc -swift-version 5 "main.swift" \
   -o "$APP_DIR/Contents/MacOS/$APP_NAME.new" \

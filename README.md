@@ -4,7 +4,9 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 
 ## Features
 
-- Menu-bar icon; click to show/hide.
+- Menu-bar avatar icon; click to show/hide.
+- Adjustable chat font size with `A-` / `A+` in the header (persisted).
+- User messages are right-aligned; Hermes replies are left-aligned with Markdown rendering.
 - Global hotkey `Ctrl+Option+Space` from any app; `Esc` hides the panel.
 - Text input, streaming replies, Markdown rendering (headings, lists, bold/italic, inline code, code blocks, links), and persistent session context (`--resume`).
 - Attach files with the paperclip button; a single image is passed via `--image`.

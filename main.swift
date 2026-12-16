@@ -30,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var attachments: [URL] = []
     private var isRunning = false
     private var previousApp: NSRunningApplication?
+    private var fontSize: CGFloat = 13
+    private var fontDownButton: NSButton!
+    private var fontUpButton: NSButton!
 
     private var hermesPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -47,6 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if let saved = UserDefaults.standard.object(forKey: "HermesBarFontSize") as? Double {
+            fontSize = min(max(CGFloat(saved), 11), 20)
+        }
         buildStatusItem()
         buildPanel()
         registerHotKey()
@@ -66,8 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
-            button.image?.isTemplate = true
+            if let url = Bundle.main.url(forResource: "avatar", withExtension: "png"), let img = NSImage(contentsOf: url) {
+                img.size = NSSize(width: 18, height: 18)
+                button.image = img
+                button.image?.isTemplate = false
+            } else {
+                button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Hermes")
+                button.image?.isTemplate = true
+            }
             button.toolTip = "Hermes Bar (⌃⌥Space)"
             button.target = self
             button.action = #selector(statusItemClicked(_:))
@@ -117,7 +129,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         newSessionButton.bezelStyle = .rounded
         newSessionButton.controlSize = .small
 
-        let headerStack = NSStackView(views: [header, statusLabel, NSView(), newSessionButton])
+        fontDownButton = NSButton(title: "A-", target: self, action: #selector(decreaseFont))
+        fontDownButton.bezelStyle = .rounded
+        fontDownButton.controlSize = .small
+        fontDownButton.toolTip = "Smaller text"
+        fontUpButton = NSButton(title: "A+", target: self, action: #selector(increaseFont))
+        fontUpButton.bezelStyle = .rounded
+        fontUpButton.controlSize = .small
+        fontUpButton.toolTip = "Larger text"
+
+        let headerStack = NSStackView(views: [header, statusLabel, NSView(), fontDownButton, fontUpButton, newSessionButton])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -153,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         inputField = NSTextField()
         inputField.placeholderString = "Message Hermes…"
-        inputField.font = NSFont.systemFont(ofSize: 14)
+        inputField.font = NSFont.systemFont(ofSize: fontSize)
         inputField.focusRingType = .none
         inputField.bezelStyle = .roundedBezel
         inputField.delegate = self
@@ -513,8 +534,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func renderTranscript() {
         let out = NSMutableAttributedString()
-        let bodyFont = NSFont.systemFont(ofSize: 13)
-        let labelFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let bodyFont = NSFont.systemFont(ofSize: fontSize)
+        let labelFont = NSFont.systemFont(ofSize: max(10, fontSize - 2), weight: .semibold)
         if conversation.isEmpty {
             out.append(NSAttributedString(string: "Press ⌃⌥Space to open. Type a message and press Enter.", attributes: [
                 .font: bodyFont,
@@ -522,28 +543,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ]))
         } else {
             for (role, text) in conversation {
-                let label = role == "user" ? "You" : "Hermes"
-                let color: NSColor = role == "user" ? .controlAccentColor : .secondaryLabelColor
+                let isUser = role == "user"
+                let label = isUser ? "You" : "Hermes"
+                let color: NSColor = isUser ? .controlAccentColor : .secondaryLabelColor
+                let style = NSMutableParagraphStyle()
+                style.alignment = isUser ? .right : .left
+                style.lineSpacing = 2
+                style.paragraphSpacing = 4
+
                 out.append(NSAttributedString(string: label + "\n", attributes: [
                     .font: labelFont,
-                    .foregroundColor: color
+                    .foregroundColor: color,
+                    .paragraphStyle: style
                 ]))
-                if role == "assistant" {
-                    out.append(renderMarkdown(text, bodyFont: bodyFont))
-                } else {
+                if isUser {
                     out.append(NSAttributedString(string: text, attributes: [
                         .font: bodyFont,
-                        .foregroundColor: NSColor.labelColor
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: style
                     ]))
+                } else {
+                    out.append(renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment))
                 }
-                out.append(NSAttributedString(string: "\n\n", attributes: [.font: bodyFont]))
+                out.append(NSAttributedString(string: "\n\n", attributes: [
+                    .font: bodyFont,
+                    .paragraphStyle: style
+                ]))
             }
         }
         transcript.textStorage?.setAttributedString(out)
         transcript.scrollToEndOfDocument(nil)
     }
 
-    private func renderMarkdown(_ text: String, bodyFont: NSFont) -> NSAttributedString {
+    @objc private func decreaseFont() { setFontSize(fontSize - 1) }
+    @objc private func increaseFont() { setFontSize(fontSize + 1) }
+
+    private func setFontSize(_ value: CGFloat) {
+        let clamped = min(max(value, 11), 20)
+        guard clamped != fontSize else { return }
+        fontSize = clamped
+        UserDefaults.standard.set(Double(fontSize), forKey: "HermesBarFontSize")
+        inputField.font = NSFont.systemFont(ofSize: fontSize)
+        renderTranscript()
+    }
+
+    private func renderMarkdown(_ text: String, bodyFont: NSFont, alignment: NSTextAlignment = .left) -> NSAttributedString {
         guard !text.isEmpty else { return NSAttributedString() }
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
@@ -556,9 +600,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ])
         }
         let full = NSRange(location: 0, length: parsed.length)
+        let baseStyle = NSMutableParagraphStyle()
+        baseStyle.alignment = alignment
+        baseStyle.lineSpacing = 2
+        baseStyle.paragraphSpacing = 4
         parsed.addAttributes([
             .font: bodyFont,
-            .foregroundColor: NSColor.labelColor
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: baseStyle
         ], range: full)
 
         let paragraphKey = NSAttributedString.Key("NSPresentationIntent")
@@ -575,18 +624,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             .foregroundColor: NSColor.labelColor
                         ], range: range)
                     } else if kind.hasPrefix("codeBlock") {
-                        let p = NSMutableParagraphStyle()
-                        p.lineSpacing = 2
+                        let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                         p.paragraphSpacingBefore = 3
                         p.paragraphSpacing = 3
                         parsed.addAttributes([
-                            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                            .font: NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular),
                             .foregroundColor: NSColor.labelColor,
                             .backgroundColor: NSColor.labelColor.withAlphaComponent(0.08),
                             .paragraphStyle: p
                         ], range: range)
                     } else if kind.hasPrefix("listItem") {
-                        let p = NSMutableParagraphStyle()
+                        let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                         p.headIndent = 18
                         p.firstLineHeadIndent = 6
                         parsed.addAttribute(.paragraphStyle, value: p, range: range)
@@ -602,7 +650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
                 }
                 if inline.contains(.code) {
-                    font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+                    font = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                     parsed.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.08), range: range)
                 }
                 if inline.contains(.strikethrough) {
