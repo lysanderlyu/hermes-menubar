@@ -264,7 +264,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         positionPanel()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(inputField)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.panel.makeFirstResponder(self.inputField)
+            if let editor = self.inputField.currentEditor() {
+                let end = (self.inputField.stringValue as NSString).length
+                editor.selectedRange = NSRange(location: end, length: 0)
+            }
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if inputField.isEnabled {
+            panel.makeFirstResponder(inputField)
+        }
     }
 
     private func hidePanel() {
