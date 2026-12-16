@@ -1350,7 +1350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
                 if key == "t" {
-                    self?.newSession()
+                    self?.toggleVoiceInput()
                     return nil
                 }
                 if key == "c", event.modifierFlags.contains(.shift) {
