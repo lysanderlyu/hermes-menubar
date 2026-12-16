@@ -20,6 +20,13 @@ struct SlashCommand: Decodable {
 struct PersistedState: Codable {
     let sessionID: String?
     let conversation: [[String]]
+    let draft: String?
+
+    init(sessionID: String?, conversation: [[String]], draft: String? = nil) {
+        self.sessionID = sessionID
+        self.conversation = conversation
+        self.draft = draft
+    }
 }
 
 struct PendingRequest {
@@ -108,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var watchdogTimer: Timer?
     private var lastProcessActivity = Date()
     private var autoApproveCommands = false
+    private var pendingDraft = ""
     private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attributed: NSAttributedString)] = [:]
 
     private var slashCommands: [SlashCommand] = []
@@ -155,6 +163,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadState()
         buildStatusItem()
         buildPanel()
+        if !pendingDraft.isEmpty {
+            inputField.stringValue = pendingDraft
+            updateInputHeight()
+        }
         registerHotKey()
         installEscapeMonitor()
         let center = UNUserNotificationCenter.current()
@@ -211,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
            last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             conversation.removeLast()
         }
+        pendingDraft = state.draft ?? ""
         if let sid = sessionID {
             cleanupStaleSession(sid)
         }
@@ -269,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func saveState() {
-        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] })
+        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] }, draft: inputField?.stringValue ?? "")
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: .atomic)
     }
