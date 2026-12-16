@@ -27,7 +27,7 @@ struct PendingRequest {
     let imagePath: String?
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
     private var transcript: NSTextView!
@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
         transcript = NSTextView()
+        transcript.delegate = self
         transcript.isEditable = false
         transcript.isSelectable = true
         transcript.drawsBackground = false
@@ -1125,20 +1126,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         p.paragraphSpacing = 0
                         p.paragraphSpacingBefore = 0
                         p.lineBreakMode = .byCharWrapping
-                        p.firstLineHeadIndent = 8
-                        p.headIndent = 8
-                        p.tailIndent = -8
+                        p.firstLineHeadIndent = 0
+                        p.headIndent = 0
+                        p.tailIndent = 0
                         let charW = (" " as NSString).size(withAttributes: [.font: mono]).width
                         p.tabStops = (1...10).map { NSTextTab(textAlignment: .left, location: CGFloat($0) * charW * 4) }
                         p.defaultTabInterval = charW * 4
-                        let box = NSTextBlock()
+                        let table = NSTextTable()
+                        table.numberOfColumns = 1
+                        table.layoutAlgorithm = .fixedLayoutAlgorithm
+                        table.setContentWidth(100, type: .percentage)
+                        let box = NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)
                         box.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06)
                         box.setWidth(8, type: .absolute, for: .padding, edge: .minX)
                         box.setWidth(8, type: .absolute, for: .padding, edge: .maxX)
-                        box.setWidth(6, type: .absolute, for: .padding, edge: .minY)
-                        box.setWidth(6, type: .absolute, for: .padding, edge: .maxY)
-                        box.setWidth(3, type: .absolute, for: .border, edge: .minX)
-                        box.setBorderColor(NSColor.labelColor.withAlphaComponent(0.15), for: .minX)
+                        box.setWidth(5, type: .absolute, for: .padding, edge: .minY)
+                        box.setWidth(5, type: .absolute, for: .padding, edge: .maxY)
                         p.textBlocks = [box]
                         parsed.addAttributes([
                             .font: mono,
@@ -1146,11 +1149,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             .paragraphStyle: p
                         ], range: range)
                     } else if kind.hasPrefix("listItem") {
+                        let depth = intent.components.filter { String(describing: $0.kind).hasPrefix("listItem") }.count
                         let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-                        p.headIndent = 18
-                        p.firstLineHeadIndent = 6
+                        p.headIndent = 18 * CGFloat(max(1, depth))
+                        p.firstLineHeadIndent = 6 + 18 * CGFloat(max(0, depth - 1))
                         p.paragraphSpacing = 2
                         parsed.addAttribute(.paragraphStyle, value: p, range: range)
+                    } else if kind.hasPrefix("blockQuote") {
+                        let p = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                        p.headIndent = 12
+                        p.firstLineHeadIndent = 12
+                        p.paragraphSpacing = 2
+                        parsed.addAttribute(.paragraphStyle, value: p, range: range)
+                        parsed.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range)
                     }
                 }
             }
@@ -1181,11 +1192,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         // AttributedString(markdown:) keeps block structure only in
         // NSPresentationIntent and drops the newlines between blocks, so
-        // paragraphs/headings/list items would all run together on one line.
-        // Rebuild the string and re-insert the breaks plus list markers.
+        // paragraphs/headings/list items/table cells would all run together.
+        // Rebuild the string and re-insert breaks, markers and table cells.
+        var runs: [(attrs: [NSAttributedString.Key: Any], range: NSRange)] = []
+        parsed.enumerateAttributes(in: full) { attrs, range, _ in
+            runs.append((attrs, range))
+        }
+
+        func isTableCell(_ attrs: [NSAttributedString.Key: Any]) -> Bool {
+            guard let intent = attrs[paragraphKey] as? PresentationIntent else { return false }
+            return intent.components.contains { String(describing: $0.kind).hasPrefix("tableCell") }
+        }
+
+        func renderTable(_ slice: ArraySlice<(attrs: [NSAttributedString.Key: Any], range: NSRange)>) -> NSAttributedString {
+            var rows: [(header: Bool, cells: [Int: String])] = []
+            var rowIndex: [Int: Int] = [:]
+            for run in slice {
+                guard let intent = run.attrs[paragraphKey] as? PresentationIntent else { continue }
+                let comps = intent.components
+                let rowComp = comps.first { comp in
+                    let k = String(describing: comp.kind)
+                    return k.hasPrefix("tableRow") || k == "tableHeaderRow"
+                }
+                let key = rowComp?.identity.hashValue ?? 0
+                let header = rowComp.map { String(describing: $0.kind) == "tableHeaderRow" } ?? false
+                let cellComp = comps.first { String(describing: $0.kind).hasPrefix("tableCell") }
+                let col: Int = {
+                    guard let cell = cellComp else { return 0 }
+                    let k = String(describing: cell.kind)
+                    return Int(k.split(separator: " ").last ?? "0") ?? 0
+                }()
+                let idx: Int
+                if let existing = rowIndex[key] {
+                    idx = existing
+                } else {
+                    rows.append((header, [:]))
+                    idx = rows.count - 1
+                    rowIndex[key] = idx
+                }
+                let piece = parsed.attributedSubstring(from: run.range).string
+                rows[idx].cells[col, default: ""] += piece
+            }
+            let colCount = max(1, rows.map { ($0.cells.keys.max() ?? 0) + 1 }.max() ?? 1)
+            let cleaned: [[String]] = rows.map { row in
+                (0..<colCount).map { c in
+                    row.cells[c, default: ""]
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .trimmingCharacters(in: .whitespaces)
+                }
+            }
+            let headerFont = NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
+            var widths = [CGFloat](repeating: 24, count: colCount)
+            for (ri, row) in cleaned.enumerated() {
+                let font = rows[ri].header ? headerFont : bodyFont
+                for c in 0..<colCount {
+                    let w = (row[c] as NSString).size(withAttributes: [.font: font]).width + 18
+                    widths[c] = max(widths[c], w)
+                }
+            }
+            let p = NSMutableParagraphStyle()
+            p.alignment = .left
+            p.lineSpacing = 2
+            p.paragraphSpacing = 2
+            p.lineBreakMode = .byWordWrapping
+            var x: CGFloat = 0
+            var tabs: [NSTextTab] = []
+            for c in 0..<(colCount - 1) {
+                x += widths[c]
+                tabs.append(NSTextTab(textAlignment: .left, location: x))
+            }
+            p.tabStops = tabs
+            p.defaultTabInterval = widths.first ?? 100
+            let out = NSMutableAttributedString()
+            for (ri, row) in cleaned.enumerated() {
+                if ri > 0 {
+                    out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: p]))
+                }
+                let font = rows[ri].header ? headerFont : bodyFont
+                for c in 0..<colCount {
+                    if c > 0 {
+                        out.append(NSAttributedString(string: "\t", attributes: [.font: font, .paragraphStyle: p]))
+                    }
+                    out.append(NSAttributedString(string: row[c], attributes: [
+                        .font: font,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: p,
+                        .underlineStyle: rows[ri].header ? NSUnderlineStyle.single.rawValue : 0
+                    ]))
+                }
+            }
+            return out
+        }
+
         let rebuilt = NSMutableAttributedString()
         var lastBlock: Int?
-        parsed.enumerateAttributes(in: full) { attrs, range, _ in
+        var i = 0
+        while i < runs.count {
+            let attrs = runs[i].attrs
+            let range = runs[i].range
+            if isTableCell(attrs) {
+                var j = i + 1
+                while j < runs.count && isTableCell(runs[j].attrs) { j += 1 }
+                if rebuilt.length > 0 && !rebuilt.string.hasSuffix("\n") {
+                    rebuilt.append(NSAttributedString(string: "\n", attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: baseStyle
+                    ]))
+                }
+                rebuilt.append(renderTable(runs[i..<j]))
+                lastBlock = nil
+                i = j
+                continue
+            }
+
             let intent = attrs[paragraphKey] as? PresentationIntent
             let comps = intent?.components ?? []
             let block = comps.first?.identity.hashValue
@@ -1203,7 +1323,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 if isListItem {
                     let style = (attrs[.paragraphStyle] as? NSParagraphStyle) ?? baseStyle
-                    var marker = "• "
+                    let listDepth = comps.filter { String(describing: $0.kind).hasPrefix("listItem") }.count
+                    var marker = listDepth > 1 ? "◦ " : "• "
                     if let item = comps.first(where: {
                         if case .listItem = $0.kind { return true } else { return false }
                     }), case .listItem(let ordinal) = item.kind,
@@ -1220,6 +1341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             rebuilt.append(parsed.attributedSubstring(from: range))
+            i += 1
         }
         return rebuilt
     }
@@ -1239,6 +1361,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             spinner.isHidden = true
             panel.makeFirstResponder(inputField)
         }
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let url = link as? URL {
+            NSWorkspace.shared.open(url)
+            return true
+        }
+        if let text = link as? String, let url = URL(string: text) {
+            NSWorkspace.shared.open(url)
+            return true
+        }
+        return false
     }
 
     // MARK: - Notifications
