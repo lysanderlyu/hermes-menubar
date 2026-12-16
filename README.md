@@ -27,6 +27,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Right-click menu → `Launch at Login` toggles auto-start.
 - Right-click menu → `Auto-approve Dangerous Commands` passes `--yolo` to Hermes CLI (off by default; default single-query mode denies dangerous commands).
 - Single-instance guard; graceful shutdown kills the Hermes child process and cleans stale session locks; replies use a per-message render cache for long conversations.
+- Queued messages and the current input draft survive app restarts; restored queued messages resume after launch.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements

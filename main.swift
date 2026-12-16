@@ -17,15 +17,23 @@ struct SlashCommand: Decodable {
     let aliases: [String]
 }
 
+struct PersistedPending: Codable {
+    let query: String
+    let userVisible: String
+    let imagePath: String?
+}
+
 struct PersistedState: Codable {
     let sessionID: String?
     let conversation: [[String]]
     let draft: String?
+    let queued: [PersistedPending]?
 
-    init(sessionID: String?, conversation: [[String]], draft: String? = nil) {
+    init(sessionID: String?, conversation: [[String]], draft: String? = nil, queued: [PersistedPending]? = nil) {
         self.sessionID = sessionID
         self.conversation = conversation
         self.draft = draft
+        self.queued = queued
     }
 }
 
@@ -167,6 +175,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             inputField.stringValue = pendingDraft
             updateInputHeight()
         }
+        if !queuedRequests.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                self?.resumeRestoredQueue()
+            }
+        }
         registerHotKey()
         installEscapeMonitor()
         let center = UNUserNotificationCenter.current()
@@ -224,9 +237,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             conversation.removeLast()
         }
         pendingDraft = state.draft ?? ""
+        queuedRequests = (state.queued ?? []).map {
+            PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath)
+        }
+        if !queuedRequests.isEmpty {
+            var removed = 0
+            while removed < queuedRequests.count, let last = conversation.last, last.0 == "user" {
+                let expected = queuedRequests[queuedRequests.count - 1 - removed].userVisible
+                if last.1 == expected {
+                    conversation.removeLast()
+                    removed += 1
+                } else {
+                    break
+                }
+            }
+            if let last = conversation.last, last.0 == "assistant",
+               last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                conversation[conversation.count - 1] = ("assistant", "(interrupted)")
+            }
+        }
         if let sid = sessionID {
             cleanupStaleSession(sid)
         }
+    }
+
+    private func resumeRestoredQueue() {
+        guard !isRunning, !queuedRequests.isEmpty else { return }
+        let req = queuedRequests.removeFirst()
+        conversation.append(("user", req.userVisible))
+        saveState()
+        renderTranscript()
+        startRequest(req)
     }
 
     private func cleanupStaleSession(_ sid: String) {
@@ -282,7 +323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func saveState() {
-        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] }, draft: inputField?.stringValue ?? "")
+        let pending = queuedRequests.map {
+            PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath)
+        }
+        let state = PersistedState(sessionID: sessionID, conversation: conversation.map { [$0.0, $0.1] }, draft: inputField?.stringValue ?? "", queued: pending)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: .atomic)
     }
@@ -1149,6 +1193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             queuedRequests.append(request)
             statusLabel.stringValue = "Queued (\(queuedRequests.count))"
             updateUnreadBadge()
+            saveState()
             return
         }
         startRequest(request)
