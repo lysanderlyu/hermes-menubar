@@ -2574,7 +2574,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func imageAttachmentString(_ image: NSImage, maxWidth: CGFloat, maxHeight: CGFloat,
-                                       linkURL: URL, alignment: NSTextAlignment) -> NSAttributedString {
+                                       linkURL: URL, alignment: NSTextAlignment,
+                                       headIndent: CGFloat = 0, tailIndent: CGFloat = 0) -> NSAttributedString {
         let scaled = scaledImage(image, maxWidth: maxWidth, maxHeight: maxHeight)
         let attachment = NSTextAttachment()
         attachment.image = scaled
@@ -2582,6 +2583,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.paragraphSpacing = 4
+        style.headIndent = headIndent
+        style.tailIndent = tailIndent
         let out = NSMutableAttributedString(attachment: attachment)
         out.addAttributes([
             .link: linkURL,
@@ -2715,9 +2718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         .foregroundColor: labelColor,
                         .paragraphStyle: style
                     ]))
-                    block.append(renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment,
-                                                headIndent: style.headIndent, tailIndent: style.tailIndent,
-                                                contentWidth: maxBubbleWidth - 24))
+                    block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
+                                                        contentWidth: maxBubbleWidth - 24,
+                                                        maxImageWidth: maxBubbleWidth - 24))
                 }
                 block.append(NSAttributedString(string: "\n\n", attributes: [
                     .font: bodyFont,
@@ -2897,13 +2900,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return (outLines.joined(separator: "\n"), images)
     }
 
-    private func renderMarkdownImage(alt: String, target: String, bodyFont: NSFont, alignment: NSTextAlignment) -> NSAttributedString {
+    private func renderMarkdownImage(alt: String, target: String, bodyFont: NSFont, alignment: NSTextAlignment,
+                                     maxWidth: CGFloat = 340, headIndent: CGFloat = 0, tailIndent: CGFloat = 0) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.paragraphSpacing = 4
+        style.headIndent = headIndent
+        style.tailIndent = tailIndent
         if target.hasPrefix("http://") || target.hasPrefix("https://") {
             if let image = remoteImageCache[target], let url = URL(string: target) {
-                return imageAttachmentString(image, maxWidth: 340, maxHeight: 260, linkURL: url, alignment: alignment)
+                return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260, linkURL: url,
+                                             alignment: alignment, headIndent: headIndent, tailIndent: tailIndent)
             }
             if !remoteImageFailed.contains(target) { fetchRemoteImage(target) }
             let label = alt.isEmpty ? target : alt
@@ -2926,8 +2933,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             path = (path as NSString).expandingTildeInPath
         }
         if let image = loadLocalImage(path) {
-            return imageAttachmentString(image, maxWidth: 340, maxHeight: 260,
-                                         linkURL: URL(fileURLWithPath: path), alignment: alignment)
+            return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260,
+                                         linkURL: URL(fileURLWithPath: path), alignment: alignment,
+                                         headIndent: headIndent, tailIndent: tailIndent)
         }
         let label = alt.isEmpty ? target : alt
         return NSAttributedString(string: "🖼 \(label)", attributes: [
@@ -2937,6 +2945,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .paragraphStyle: style
         ])
+    }
+
+    private func extractMediaSegments(_ text: String) -> [(isMedia: Bool, content: String)] {
+        var segments: [(Bool, String)] = []
+        var buffer: [String] = []
+        func flush() {
+            if !buffer.isEmpty {
+                segments.append((false, buffer.joined(separator: "\n")))
+                buffer.removeAll()
+            }
+        }
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("MEDIA:") {
+                flush()
+                let path = String(trimmed.dropFirst("MEDIA:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !path.isEmpty { segments.append((true, path)) }
+            } else {
+                buffer.append(line)
+            }
+        }
+        flush()
+        return segments
+    }
+
+    private func renderAssistantContent(_ text: String, bodyFont: NSFont, style: NSParagraphStyle,
+                                        contentWidth: CGFloat, maxImageWidth: CGFloat) -> NSAttributedString {
+        let segments = extractMediaSegments(text)
+        guard segments.contains(where: { $0.isMedia }) else {
+            return renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment,
+                                  headIndent: style.headIndent, tailIndent: style.tailIndent,
+                                  contentWidth: contentWidth)
+        }
+        let out = NSMutableAttributedString()
+        for segment in segments {
+            if segment.isMedia {
+                if out.length > 0 && !out.string.hasSuffix("\n") {
+                    out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
+                }
+                out.append(renderMarkdownImage(alt: "", target: segment.content, bodyFont: bodyFont,
+                                               alignment: style.alignment, maxWidth: max(80, maxImageWidth),
+                                               headIndent: style.headIndent, tailIndent: style.tailIndent))
+                out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
+            } else {
+                let cleaned = segment.content.trimmingCharacters(in: .newlines)
+                if cleaned.isEmpty { continue }
+                out.append(renderMarkdown(cleaned, bodyFont: bodyFont, alignment: style.alignment,
+                                          headIndent: style.headIndent, tailIndent: style.tailIndent,
+                                          contentWidth: contentWidth))
+                if !out.string.hasSuffix("\n") {
+                    out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
+                }
+            }
+        }
+        return out
     }
 
     private func renderMarkdown(_ text: String, bodyFont: NSFont, alignment: NSTextAlignment = .left,
