@@ -105,6 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var visibleAssistantText = ""
     private var revealTimer: Timer?
     private var revealIndex: Int?
+    private var watchdogTimer: Timer?
+    private var lastProcessActivity = Date()
+    private var autoApproveCommands = false
+    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attributed: NSAttributedString)] = [:]
 
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
@@ -130,8 +134,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if !CommandLine.arguments.contains("--allow-multiple") {
+            let bid = Bundle.main.bundleIdentifier ?? "com.lysander.hermesbar"
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid).filter {
+                $0 != NSRunningApplication.current && !$0.isTerminated
+            }
+            if let other = others.first {
+                other.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
         if let saved = UserDefaults.standard.object(forKey: "HermesBarFontSize") as? Double {
             fontSize = min(max(CGFloat(saved), 11), 20)
+        }
+        if let saved = UserDefaults.standard.object(forKey: "HermesBarAutoApprove") as? Bool {
+            autoApproveCommands = saved
         }
         loadSlashCommands()
         loadState()
@@ -191,9 +209,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if let last = conversation.last, last.0 == "assistant",
            last.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // A previous reply was interrupted; resume may be stuck in "running" state.
-            sessionID = nil
+            conversation.removeLast()
         }
+        if let sid = sessionID {
+            cleanupStaleSession(sid)
+        }
+    }
+
+    private func cleanupStaleSession(_ sid: String) {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let sessionsPath = "\(home)/.hermes/sessions/sessions.json"
+        if let data = FileManager.default.contents(atPath: sessionsPath),
+           let obj = try? JSONSerialization.jsonObject(with: data),
+           var root = obj as? [String: Any] {
+            var changed = false
+            for (key, value) in root {
+                guard var entry = value as? [String: Any] else { continue }
+                let entrySid = entry["session_id"] as? String
+                if key.contains(sid) || entrySid == sid {
+                    if entry["active_turn_token"] != nil {
+                        entry["active_turn_token"] = NSNull()
+                        changed = true
+                    }
+                    if entry["active_turn_started_at"] != nil {
+                        entry["active_turn_started_at"] = NSNull()
+                        changed = true
+                    }
+                    root[key] = entry
+                }
+            }
+            if changed, let out = try? JSONSerialization.data(withJSONObject: root) {
+                try? out.write(to: URL(fileURLWithPath: sessionsPath), options: .atomic)
+            }
+        }
+        let db = "\(home)/.hermes/state.db"
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3"),
+              FileManager.default.fileExists(atPath: db) else { return }
+        let escaped = sid.replacingOccurrences(of: "'", with: "''")
+        let sql = "BEGIN; UPDATE session_admissions SET status='terminal', outcome='cancelled_by_recovery' WHERE target_session_id='\(escaped)' AND status IN ('queued','started','unknown'); COMMIT;"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        p.arguments = [db, sql]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
     }
 
     private func saveSnapshot(to path: String) {
@@ -503,6 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             table.reloadData()
         }
         updateInputHeight()
+        messageRenderCache.removeAll()
         renderTranscript()
     }
 
@@ -580,6 +641,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let loginItem = makeMenuItem("Launch at Login", #selector(toggleLaunchAtLogin))
             loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
             menu.addItem(loginItem)
+            let yoloItem = makeMenuItem("Auto-approve Dangerous Commands", #selector(toggleAutoApprove))
+            yoloItem.state = autoApproveCommands ? .on : .off
+            menu.addItem(yoloItem)
             menu.addItem(NSMenuItem.separator())
             menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
             statusItem.menu = menu
@@ -606,6 +670,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return SMAppService.mainApp.status == .enabled
         }
         return false
+    }
+
+    @objc private func toggleAutoApprove() {
+        autoApproveCommands.toggle()
+        UserDefaults.standard.set(autoApproveCommands, forKey: "HermesBarAutoApprove")
+        statusLabel.stringValue = autoApproveCommands
+            ? "Auto-approve enabled (--yolo)"
+            : "Dangerous commands will be denied"
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -745,11 +817,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func applicationWillTerminate(_ notification: Notification) {
         if isRunning {
-            process?.terminate()
-            sessionID = nil
+            interruptedRequest = true
+            terminateChildProcess()
+            stopWatchdog()
+            if let sid = sessionID {
+                cleanupStaleSession(sid)
+            }
         }
         saveState()
         savePanelFrame()
+    }
+
+    private func terminateChildProcess() {
+        guard let p = process, p.isRunning else { return }
+        p.interrupt()
+        let deadline = Date().addingTimeInterval(0.8)
+        while p.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if p.isRunning {
+            let childKill = Process()
+            childKill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            childKill.arguments = ["-TERM", "-P", "\(p.processIdentifier)"]
+            try? childKill.run()
+            childKill.waitUntilExit()
+            p.terminate()
+        }
     }
 
     // MARK: - Slash commands
@@ -905,6 +998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func clearTranscript() {
         guard !isRunning else { return }
         conversation.removeAll()
+        messageRenderCache.removeAll()
         activeAssistantIndex = nil
         stopRevealTimer()
         revealIndex = nil
@@ -921,6 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func newSession() {
         sessionID = nil
         conversation.removeAll()
+        messageRenderCache.removeAll()
         stopRevealTimer()
         revealIndex = nil
         visibleAssistantText = ""
@@ -1090,6 +1185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let image = request.imagePath {
             args += ["--image", image]
         }
+        if autoApproveCommands {
+            args += ["--yolo"]
+        }
         p.arguments = args
 
         var env = ProcessInfo.processInfo.environment
@@ -1106,6 +1204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         p.standardError = errPipe
         stdoutBuffer = ""
         stderrText = ""
+        lastProcessActivity = Date()
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -1115,6 +1214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async {
+                self?.lastProcessActivity = Date()
                 self?.consumeStdout(text)
             }
         }
@@ -1126,6 +1226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async {
+                self?.lastProcessActivity = Date()
                 self?.stderrText += text
             }
         }
@@ -1133,6 +1234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.stopWatchdog()
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 if let rest = try? outPipe.fileHandleForReading.readToEnd(), let s = String(data: rest, encoding: .utf8) {
@@ -1180,7 +1282,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         process = p
         do {
             try p.run()
+            startWatchdog()
         } catch {
+            stopWatchdog()
             if let idx = activeAssistantIndex, idx < conversation.count {
                 conversation[idx] = ("assistant", "Failed to start: \(error.localizedDescription)")
             }
@@ -1192,6 +1296,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             saveState()
             renderTranscript()
             finishOrNext()
+        }
+    }
+
+    private func startWatchdog() {
+        stopWatchdog()
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.checkWatchdog()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdogTimer = timer
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+    }
+
+    private func checkWatchdog() {
+        guard isRunning, let p = process, p.isRunning else {
+            stopWatchdog()
+            return
+        }
+        let idle = Int(Date().timeIntervalSince(lastProcessActivity))
+        if idle >= 120 {
+            statusLabel.stringValue = "No output for \(idle / 60)m · Ctrl+C to cancel"
         }
     }
 
@@ -1319,9 +1448,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func renderTranscript() {
-        let out = NSMutableAttributedString()
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let out = NSMutableAttributedString()
         if conversation.isEmpty {
             out.append(NSAttributedString(string: "Press ⌃⌥Space to open. Type a message and press Enter.", attributes: [
                 .font: bodyFont,
@@ -1332,6 +1461,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let role = item.0
                 let text = item.1
                 let isUser = role == "user"
+                let isPlaceholder = !isUser && text.isEmpty && isRunning && activeAssistantIndex == index
+                if !isUser && text.isEmpty && !isPlaceholder { continue }
+                if let cached = messageRenderCache[index],
+                   cached.role == role,
+                   cached.text == text,
+                   cached.fontSize == fontSize,
+                   cached.placeholder == isPlaceholder {
+                    out.append(cached.attributed)
+                    continue
+                }
                 let label = isUser ? "You" : "Hermes"
                 let color: NSColor = isUser ? .controlAccentColor : .secondaryLabelColor
                 let style = NSMutableParagraphStyle()
@@ -1339,39 +1478,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 style.lineSpacing = 2
                 style.paragraphSpacing = 4
                 style.lineBreakMode = .byWordWrapping
-
+                let block = NSMutableAttributedString()
                 if isUser {
-                    out.append(NSAttributedString(string: label + "\n", attributes: [
+                    block.append(NSAttributedString(string: label + "\n", attributes: [
                         .font: labelFont,
                         .foregroundColor: color,
                         .paragraphStyle: style
                     ]))
-                    out.append(NSAttributedString(string: text, attributes: [
+                    block.append(NSAttributedString(string: text, attributes: [
                         .font: bodyFont,
                         .foregroundColor: NSColor.labelColor,
                         .paragraphStyle: style
                     ]))
-                } else if text.isEmpty && isRunning && activeAssistantIndex == index {
+                } else if isPlaceholder {
                     let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
-                    out.append(NSAttributedString(string: "Replying…", attributes: [
+                    block.append(NSAttributedString(string: "Replying…", attributes: [
                         .font: italic,
                         .foregroundColor: NSColor.secondaryLabelColor,
                         .paragraphStyle: style
                     ]))
-                } else if !text.isEmpty {
-                    out.append(NSAttributedString(string: label + "\n", attributes: [
+                } else {
+                    block.append(NSAttributedString(string: label + "\n", attributes: [
                         .font: labelFont,
                         .foregroundColor: color,
                         .paragraphStyle: style
                     ]))
-                    out.append(renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment))
+                    block.append(renderMarkdown(text, bodyFont: bodyFont, alignment: style.alignment))
                 }
-                if isUser || !text.isEmpty || (isRunning && activeAssistantIndex == index) {
-                    out.append(NSAttributedString(string: "\n\n", attributes: [
-                        .font: bodyFont,
-                        .paragraphStyle: style
-                    ]))
-                }
+                block.append(NSAttributedString(string: "\n\n", attributes: [
+                    .font: bodyFont,
+                    .paragraphStyle: style
+                ]))
+                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, block)
+                out.append(block)
             }
         }
         let shouldStickToBottom: Bool = {

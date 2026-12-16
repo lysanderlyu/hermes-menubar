@@ -25,6 +25,8 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Multiline input: `Shift+Enter` or `Option+Enter` inserts a newline; `Enter` sends.
 - Multimedia input: attach arbitrary files; paste images/screenshots with `Cmd+V`; drag files onto the window; images are passed to Hermes as image inputs.
 - Right-click menu → `Launch at Login` toggles auto-start.
+- Right-click menu → `Auto-approve Dangerous Commands` passes `--yolo` to Hermes CLI (off by default; default single-query mode denies dangerous commands).
+- Single-instance guard; graceful shutdown kills the Hermes child process and cleans stale session locks; replies use a per-message render cache for long conversations.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements
