@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
     private var transcript: NSTextView!
+    private var transcriptScroll: NSScrollView!
     private var inputField: NSTextField!
     private var sendButton: NSButton!
     private var attachButton: NSButton!
@@ -165,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func buildPanel() {
-        let rect = NSRect(x: 0, y: 0, width: 460, height: 390)
+        let rect = NSRect(x: 0, y: 0, width: 600, height: 390)
         panel = HermesPanel(contentRect: rect,
                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                             backing: .buffered,
@@ -177,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.minSize = NSSize(width: 360, height: 260)
+        panel.minSize = NSSize(width: 420, height: 260)
         panel.delegate = self
         panel.title = "Hermes"
         panel.standardWindowButton(.closeButton)?.isHidden = true
@@ -238,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         transcript.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
 
         let scroll = NSScrollView()
+        transcriptScroll = scroll
         scroll.documentView = transcript
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
@@ -1073,11 +1075,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 break
             }
         }
+        if suggestionsVisible {
+            // handled above
+        } else if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            scrollTranscript(by: -fontSize * 2)
+            return true
+        } else if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            scrollTranscript(by: fontSize * 2)
+            return true
+        }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             sendMessage()
             return true
         }
         return false
+    }
+
+    private func scrollTranscript(by delta: CGFloat) {
+        guard let scroll = transcriptScroll else { return }
+        let clip = scroll.contentView
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
+        let y = min(max(clip.bounds.origin.y + delta, 0), maxY)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
 }
 
