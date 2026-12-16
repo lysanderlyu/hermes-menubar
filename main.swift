@@ -69,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var interruptedRequest = false
     private var fontDownButton: NSButton!
     private var fontUpButton: NSButton!
+    private var scrollTimer: Timer?
+    private var scrollTargetY: CGFloat = 0
 
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
@@ -1130,8 +1132,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
+        let shouldStickToBottom: Bool = {
+            guard let scroll = transcriptScroll else { return true }
+            let clip = scroll.contentView
+            let maxY = max(0, transcript.frame.height - clip.bounds.height)
+            return maxY - clip.bounds.origin.y <= 24
+        }()
         transcript.textStorage?.setAttributedString(out)
-        transcript.scrollToEndOfDocument(nil)
+        if shouldStickToBottom {
+            transcript.scrollToEndOfDocument(nil)
+        }
+        if let scroll = transcriptScroll {
+            scrollTargetY = scroll.contentView.bounds.origin.y
+        }
     }
 
     @objc private func decreaseFont() { setFontSize(fontSize - 1) }
@@ -1620,7 +1633,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let scroll = transcriptScroll else { return }
         let clip = scroll.contentView
         let maxY = max(0, transcript.frame.height - clip.bounds.height)
-        let y = min(max(clip.bounds.origin.y + delta, 0), maxY)
+        if scrollTimer == nil {
+            scrollTargetY = clip.bounds.origin.y
+        }
+        scrollTargetY = min(max(scrollTargetY + delta, 0), maxY)
+        guard scrollTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.stepScroll()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scrollTimer = timer
+    }
+
+    private func stepScroll() {
+        guard let scroll = transcriptScroll else {
+            scrollTimer?.invalidate()
+            scrollTimer = nil
+            return
+        }
+        let clip = scroll.contentView
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
+        scrollTargetY = min(max(scrollTargetY, 0), maxY)
+        let current = clip.bounds.origin.y
+        let diff = scrollTargetY - current
+        if abs(diff) < 0.4 {
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: scrollTargetY))
+            scroll.reflectScrolledClipView(clip)
+            scrollTimer?.invalidate()
+            scrollTimer = nil
+            return
+        }
+        let y = current + diff * 0.35
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
         scroll.reflectScrolledClipView(clip)
     }
