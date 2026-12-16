@@ -76,6 +76,70 @@ final class DropBackgroundView: NSVisualEffectView {
     }
 }
 
+final class GatewaySSEDelegate: NSObject, URLSessionDataDelegate {
+    var onEvent: (([String: Any]) -> Void)?
+    var onComplete: ((Error?) -> Void)?
+    private var buffer = Data()
+    private var dataLines: [String] = []
+    private var statusCode = 200
+    private var errorBody = Data()
+    private var finished = false
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse { statusCode = http.statusCode }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if statusCode != 200 {
+            errorBody.append(data)
+            return
+        }
+        buffer.append(data)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let lineData = buffer.subdata(in: buffer.startIndex..<nl)
+            buffer.removeSubrange(buffer.startIndex...nl)
+            let line = String(data: lineData, encoding: .utf8) ?? ""
+            process(line: line.trimmingCharacters(in: .newlines))
+        }
+    }
+
+    private func process(line: String) {
+        if line.isEmpty {
+            if !dataLines.isEmpty {
+                let payload = dataLines.joined(separator: "\n")
+                if let d = payload.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    onEvent?(obj)
+                }
+            }
+            dataLines.removeAll()
+            return
+        }
+        if line.hasPrefix(":") { return }
+        if line.hasPrefix("data:") {
+            var s = String(line.dropFirst(5))
+            if s.hasPrefix(" ") { s.removeFirst() }
+            dataLines.append(s)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if finished { return }
+        finished = true
+        if statusCode != 200 {
+            let body = String(data: errorBody, encoding: .utf8) ?? ""
+            let err = NSError(domain: "GatewaySSE", code: statusCode, userInfo: [
+                NSLocalizedDescriptionKey: body.isEmpty ? "HTTP \(statusCode)" : String(body.prefix(300))
+            ])
+            onComplete?(err)
+            return
+        }
+        if !dataLines.isEmpty { process(line: "") }
+        onComplete?(error)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -123,6 +187,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var watchdogTimer: Timer?
     private var lastProcessActivity = Date()
     private var autoApproveCommands = false
+    private var useGatewayMode = true
+    private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
+    private var gatewayAPIKey = ""
+    private var activeRunID: String?
+    private var gatewaySession: URLSession?
+    private var gatewaySSEDelegate: GatewaySSEDelegate?
+    private var gatewayRunFinished = false
+    private var pendingApprovals: [[String: Any]] = []
+    private var activeApprovalAlert: NSAlert?
+    private var closingApproval = false
     private var pendingDraft = ""
     private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attributed: NSAttributedString)] = [:]
 
@@ -167,6 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let saved = UserDefaults.standard.object(forKey: "HermesBarAutoApprove") as? Bool {
             autoApproveCommands = saved
         }
+        if let saved = UserDefaults.standard.object(forKey: "HermesBarUseGateway") as? Bool {
+            useGatewayMode = saved
+        }
+        loadGatewayConfig()
         loadSlashCommands()
         loadState()
         buildStatusItem()
@@ -716,6 +794,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let loginItem = makeMenuItem("Launch at Login", #selector(toggleLaunchAtLogin))
             loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
             menu.addItem(loginItem)
+            let gatewayItem = makeMenuItem("Use Gateway API (Approvals)", #selector(toggleGatewayMode))
+            gatewayItem.state = useGatewayMode ? .on : .off
+            menu.addItem(gatewayItem)
             let yoloItem = makeMenuItem("Auto-approve Dangerous Commands", #selector(toggleAutoApprove))
             yoloItem.state = autoApproveCommands ? .on : .off
             menu.addItem(yoloItem)
@@ -786,6 +867,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Ready"
         }
         updateUnreadBadge()
+    }
+
+    @objc private func toggleGatewayMode() {
+        useGatewayMode.toggle()
+        UserDefaults.standard.set(useGatewayMode, forKey: "HermesBarUseGateway")
+        statusLabel.stringValue = useGatewayMode ? "Gateway API mode" : "CLI mode"
     }
 
     @objc private func toggleAutoApprove() {
@@ -934,7 +1021,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func applicationWillTerminate(_ notification: Notification) {
         if isRunning {
             interruptedRequest = true
-            terminateChildProcess()
+            if useGatewayMode {
+                stopGatewayRunSync()
+            } else {
+                terminateChildProcess()
+            }
             stopWatchdog()
             if let sid = sessionID {
                 cleanupStaleSession(sid)
@@ -1300,6 +1391,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         statusLabel.stringValue = ""
 
+        if useGatewayMode {
+            startGatewayRun(request)
+        } else {
+            startCLIRequest(request)
+        }
+    }
+
+    private func startCLIRequest(_ request: PendingRequest) {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
         do {
@@ -1318,6 +1417,380 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         launchProcess(request, tmp: tmp)
+    }
+
+    @discardableResult
+    private func loadGatewayConfig() -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var key = ""
+        var host = "127.0.0.1"
+        var port = "8642"
+        if let content = try? String(contentsOfFile: "\(home)/.hermes/.env", encoding: .utf8) {
+            for raw in content.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("API_SERVER_KEY=") {
+                    key = String(line.dropFirst("API_SERVER_KEY=".count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                } else if line.hasPrefix("API_SERVER_HOST=") {
+                    let v = String(line.dropFirst("API_SERVER_HOST=".count)).trimmingCharacters(in: .whitespaces)
+                    if !v.isEmpty { host = v }
+                } else if line.hasPrefix("API_SERVER_PORT=") {
+                    let v = String(line.dropFirst("API_SERVER_PORT=".count)).trimmingCharacters(in: .whitespaces)
+                    if !v.isEmpty { port = v }
+                }
+            }
+        }
+        if let envKey = ProcessInfo.processInfo.environment["API_SERVER_KEY"], !envKey.isEmpty {
+            key = envKey
+        }
+        gatewayAPIKey = key
+        if let url = URL(string: "http://\(host):\(port)") {
+            gatewayBaseURL = url
+        }
+        return !key.isEmpty
+    }
+
+    private func gatewayRequest(path: String, method: String = "GET", body: [String: Any]? = nil,
+                                timeout: TimeInterval = 30,
+                                completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard let url = URL(string: path, relativeTo: gatewayBaseURL) else {
+            completion(.failure(NSError(domain: "HermesGateway", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid gateway URL"])))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(gatewayAPIKey)", forHTTPHeaderField: "Authorization")
+        if let body = body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    completion(.failure(error))
+                    return
+                }
+                guard let http = response as? HTTPURLResponse else {
+                    completion(.failure(NSError(domain: "HermesGateway", code: -1, userInfo: [NSLocalizedDescriptionKey: "No HTTP response"])))
+                    return
+                }
+                let obj = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+                if http.statusCode >= 400 {
+                    var message = "HTTP \(http.statusCode)"
+                    if let err = obj["error"] as? [String: Any] {
+                        if let m = err["message"] as? String { message = m }
+                        else if let c = err["code"] as? String { message = c }
+                    }
+                    completion(.failure(NSError(domain: "HermesGateway", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: message])))
+                } else {
+                    completion(.success(obj))
+                }
+            }
+        }.resume()
+    }
+
+    private func buildGatewayMigrationHistory() -> [[String: String]] {
+        var items = conversation
+        if let last = items.last, last.0 == "user" { items.removeLast() }
+        var history: [[String: String]] = []
+        for (role, text) in items where role == "user" || role == "assistant" {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                history.append(["role": role, "content": text])
+            }
+        }
+        return history
+    }
+
+    private func startGatewayRun(_ request: PendingRequest) {
+        guard loadGatewayConfig() else {
+            failGatewayRun("API_SERVER_KEY is missing in ~/.hermes/.env")
+            return
+        }
+        var body: [String: Any] = ["input": request.query]
+        var newSessionID: String?
+        if let sid = sessionID, sid.hasPrefix("hermesbar-") {
+            body["session_id"] = sid
+        } else {
+            let history = buildGatewayMigrationHistory()
+            let generated = "hermesbar-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            body["session_id"] = generated
+            newSessionID = generated
+            if !history.isEmpty {
+                body["conversation_history"] = history
+            }
+        }
+        gatewayRunFinished = false
+        gatewayRequest(path: "/v1/runs", method: "POST", body: body) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let obj):
+                guard let runID = obj["run_id"] as? String, !runID.isEmpty else {
+                    self.failGatewayRun("Gateway did not return a run_id")
+                    return
+                }
+                if let newSessionID = newSessionID {
+                    self.sessionID = newSessionID
+                    self.saveState()
+                }
+                self.activeRunID = runID
+                self.lastProcessActivity = Date()
+                if self.interruptedRequest {
+                    self.requestGatewayStop(runID: runID)
+                    self.finishGatewayRun(status: .stopped, message: "Interrupted")
+                    return
+                }
+                self.startWatchdog()
+                self.openGatewayEventStream(runID: runID)
+            case .failure(let error):
+                let ns = error as NSError
+                if !self.interruptedRequest,
+                   ns.domain == NSURLErrorDomain,
+                   ns.code == NSURLErrorCannotConnectToHost || ns.code == NSURLErrorCannotFindHost {
+                    self.statusLabel.stringValue = "Gateway unavailable, using CLI…"
+                    let savedSession = self.sessionID
+                    if savedSession == newSessionID { self.sessionID = nil }
+                    self.startCLIRequest(request)
+                    return
+                }
+                self.failGatewayRun(error.localizedDescription)
+            }
+        }
+    }
+
+    private func openGatewayEventStream(runID: String) {
+        guard let url = URL(string: "/v1/runs/\(runID)/events", relativeTo: gatewayBaseURL) else {
+            failGatewayRun("Invalid event stream URL")
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 3600
+        req.setValue("Bearer \(gatewayAPIKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 3600
+        config.timeoutIntervalForResource = 0
+        let delegate = GatewaySSEDelegate()
+        delegate.onEvent = { [weak self] event in
+            DispatchQueue.main.async { self?.handleGatewayEvent(event) }
+        }
+        delegate.onComplete = { [weak self] error in
+            DispatchQueue.main.async { self?.handleGatewayStreamEnd(runID: runID, error: error) }
+        }
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        gatewaySession = session
+        gatewaySSEDelegate = delegate
+        session.dataTask(with: req).resume()
+    }
+
+    private func handleGatewayStreamEnd(runID: String, error: Error?) {
+        guard isRunning, activeRunID == runID, !gatewayRunFinished else { return }
+        if let ns = error as NSError?, ns.code == NSURLErrorCancelled { return }
+        gatewayRequest(path: "/v1/runs/\(runID)") { [weak self] result in
+            guard let self, self.isRunning, self.activeRunID == runID, !self.gatewayRunFinished else { return }
+            switch result {
+            case .success(let obj):
+                if let output = obj["output"] as? String, !output.isEmpty {
+                    self.assistantText = output
+                    self.updateAssistantMessage()
+                }
+                let status = obj["status"] as? String ?? ""
+                if status == "completed" {
+                    self.finishGatewayRun(status: .done, message: "Done")
+                } else if status == "failed" {
+                    let err = obj["error"] as? String ?? "run failed"
+                    self.finishGatewayRun(status: .failed, message: "Error: \(err)")
+                } else if status == "cancelled" || status == "interrupted" {
+                    self.finishGatewayRun(status: .stopped, message: "Interrupted")
+                } else if status == "waiting_for_approval" {
+                    self.failGatewayRun("Event stream ended while waiting for approval")
+                } else {
+                    self.failGatewayRun("Event stream ended (status: \(status))")
+                }
+            case .failure(let err):
+                self.failGatewayRun("Event stream ended: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    private func handleGatewayEvent(_ event: [String: Any]) {
+        guard isRunning, !gatewayRunFinished else { return }
+        lastProcessActivity = Date()
+        guard let name = event["event"] as? String else { return }
+        switch name {
+        case "message.delta":
+            if let delta = event["delta"] as? String {
+                assistantText += delta
+                updateAssistantMessage()
+            }
+        case "tool.started":
+            if let tool = event["tool"] as? String {
+                statusLabel.stringValue = "Tool: \(tool)"
+            }
+        case "tool.completed":
+            statusLabel.stringValue = "Replying…"
+        case "approval.request":
+            presentApproval(event)
+        case "approval.responded":
+            statusLabel.stringValue = "Replying…"
+        case "run.completed":
+            if let output = event["output"] as? String, !output.isEmpty {
+                assistantText = output
+                updateAssistantMessage()
+            }
+            finishGatewayRun(status: .done, message: "Done")
+        case "run.failed":
+            let err = event["error"] as? String ?? "run failed"
+            finishGatewayRun(status: .failed, message: "Error: \(err)")
+        case "run.cancelled", "run.interrupted":
+            finishGatewayRun(status: .stopped, message: "Interrupted")
+        default:
+            break
+        }
+    }
+
+    private func finishGatewayRun(status: RunState, message: String) {
+        guard isRunning, !gatewayRunFinished else { return }
+        gatewayRunFinished = true
+        stopWatchdog()
+        closeActiveApproval()
+        gatewaySession?.invalidateAndCancel()
+        gatewaySession = nil
+        gatewaySSEDelegate = nil
+        activeRunID = nil
+        if interruptedRequest || status == .stopped {
+            if let idx = activeAssistantIndex, idx < conversation.count,
+               assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                conversation[idx] = ("assistant", "(interrupted)")
+            }
+            statusLabel.stringValue = "Interrupted"
+            runState = .stopped
+        } else if status == .failed {
+            if let idx = activeAssistantIndex, idx < conversation.count,
+               assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                conversation[idx] = ("assistant", "(error) \(message)")
+            }
+            statusLabel.stringValue = message
+            runState = .failed
+        } else {
+            statusLabel.stringValue = message
+            runState = status
+            notifyReplyIfNeeded()
+        }
+        activeAssistantIndex = nil
+        activeRequest = nil
+        interruptedRequest = false
+        saveState()
+        renderTranscript()
+        updateUnreadBadge()
+        finishOrNext()
+    }
+
+    private func failGatewayRun(_ message: String) {
+        guard isRunning, !gatewayRunFinished else { return }
+        finishGatewayRun(status: .failed, message: "Error: \(message)")
+    }
+
+    private func requestGatewayStop(runID: String) {
+        gatewayRequest(path: "/v1/runs/\(runID)/stop", method: "POST", body: [:]) { _ in }
+    }
+
+    private func presentApproval(_ event: [String: Any]) {
+        pendingApprovals.append(event)
+        if activeApprovalAlert == nil {
+            showNextApproval()
+        }
+    }
+
+    private func showNextApproval() {
+        guard activeApprovalAlert == nil, !pendingApprovals.isEmpty, isRunning else { return }
+        let event = pendingApprovals.removeFirst()
+        let runID = activeRunID ?? (event["run_id"] as? String ?? "")
+        guard !runID.isEmpty else {
+            showNextApproval()
+            return
+        }
+        let command = event["command"] as? String ?? ""
+        let description = event["description"] as? String ?? ""
+        let choices = (event["choices"] as? [String]) ?? ["once", "deny"]
+        let requestID = event["request_id"] as? String
+        let generation = event["execution_generation"]
+        let alert = NSAlert()
+        alert.messageText = "Approval Required"
+        var info = ""
+        if !command.isEmpty { info += command }
+        if !description.isEmpty {
+            if !info.isEmpty { info += "\n\n" }
+            info += description
+        }
+        if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
+        alert.informativeText = info
+        let labels = ["once": "Approve Once", "session": "Approve Session", "always": "Approve Always", "deny": "Deny"]
+        for choice in choices {
+            alert.addButton(withTitle: labels[choice] ?? choice)
+        }
+        if let denyIndex = choices.firstIndex(of: "deny"), denyIndex < alert.buttons.count {
+            alert.buttons[denyIndex].keyEquivalent = "\r"
+        }
+        for (i, button) in alert.buttons.enumerated() where i != choices.firstIndex(of: "deny") {
+            button.keyEquivalent = ""
+        }
+        activeApprovalAlert = alert
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            if self.closingApproval { return }
+            self.activeApprovalAlert = nil
+            let idx = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let choice = (idx >= 0 && idx < choices.count) ? choices[idx] : "deny"
+            self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
+            self.showNextApproval()
+        }
+        if panel.isVisible {
+            alert.beginSheetModal(for: panel, completionHandler: completion)
+        } else {
+            let response = alert.runModal()
+            completion(response)
+        }
+    }
+
+    private func closeActiveApproval() {
+        pendingApprovals.removeAll()
+        guard let alert = activeApprovalAlert else { return }
+        activeApprovalAlert = nil
+        closingApproval = true
+        if let parent = alert.window.sheetParent {
+            parent.endSheet(alert.window)
+        } else {
+            alert.window.orderOut(nil)
+        }
+        closingApproval = false
+    }
+
+    private func sendApprovalResponse(runID: String, requestID: String?, generation: Any?, choice: String) {
+        var body: [String: Any] = ["choice": choice]
+        if let requestID = requestID { body["request_id"] = requestID }
+        if let generation = generation { body["execution_generation"] = generation }
+        gatewayRequest(path: "/v1/runs/\(runID)/approval", method: "POST", body: body) { [weak self] result in
+            switch result {
+            case .success:
+                self?.statusLabel.stringValue = choice == "deny" ? "Denied" : "Approved"
+            case .failure(let error):
+                self?.statusLabel.stringValue = "Approval error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func stopGatewayRunSync() {
+        guard let runID = activeRunID, let url = URL(string: "/v1/runs/\(runID)/stop", relativeTo: gatewayBaseURL) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.0
+        req.setValue("Bearer \(gatewayAPIKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 1.2)
     }
 
     private func launchProcess(_ request: PendingRequest, tmp: URL) {
@@ -1459,7 +1932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func checkWatchdog() {
-        guard isRunning, let p = process, p.isRunning else {
+        guard isRunning, process?.isRunning == true || activeRunID != nil else {
             stopWatchdog()
             return
         }
@@ -1470,9 +1943,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func interruptCurrentRequest() {
-        guard isRunning, let p = process, p.isRunning else { return }
+        guard isRunning else { return }
         interruptedRequest = true
         statusLabel.stringValue = "Interrupted"
+        if useGatewayMode, let runID = activeRunID {
+            closeActiveApproval()
+            requestGatewayStop(runID: runID)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                guard let self, self.isRunning, self.activeRunID == runID else { return }
+                self.finishGatewayRun(status: .stopped, message: "Interrupted")
+            }
+            return
+        }
+        if useGatewayMode, activeRunID == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.isRunning, self.activeRunID == nil else { return }
+                self.finishGatewayRun(status: .stopped, message: "Interrupted")
+            }
+            return
+        }
+        guard let p = process, p.isRunning else { return }
         p.interrupt()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self, self.process === p, p.isRunning else { return }

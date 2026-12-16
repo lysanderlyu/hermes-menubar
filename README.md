@@ -25,7 +25,9 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Multiline input: `Shift+Enter` or `Option+Enter` inserts a newline; `Enter` sends.
 - Multimedia input: attach arbitrary files; paste images/screenshots with `Cmd+V`; drag files onto the window; images are passed to Hermes as image inputs.
 - Right-click menu → `Launch at Login` toggles auto-start.
-- Right-click menu → `Auto-approve Dangerous Commands` passes `--yolo` to Hermes CLI (off by default; default single-query mode denies dangerous commands).
+- Default transport is the Hermes gateway API (`/v1/runs` + SSE) when `API_SERVER_KEY` is present in `~/.hermes/.env`; falls back to CLI if the gateway API is unreachable.
+- Gateway mode surfaces dangerous-command requests as an approval sheet (`Approve Once`, `Approve Session`, `Approve Always`, `Deny`) and resolves them through `/v1/runs/{id}/approval`.
+- Right-click menu → `Use Gateway API (Approvals)` toggles transport; `Auto-approve Dangerous Commands` (CLI fallback only) passes `--yolo`.
 - Single-instance guard; graceful shutdown kills the Hermes child process and cleans stale session locks; replies use a per-message render cache for long conversations.
 - Queued messages and the current input draft survive app restarts; restored queued messages resume after launch.
 - Shortcuts: `Cmd+K` clear transcript, `Cmd+N` new chat, `Cmd+Shift+C` copy last reply, `Backspace` on empty input removes the last attachment.
