@@ -4830,7 +4830,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             parts.append("Today \(cost)")
         }
         parts.append("\(usageTodayCalls) calls")
+        let peak = AppDelegate.deepSeekPeakNow()
+        parts.append(peak ? "PEAK ×2" : "OFF-PEAK")
         usageLabel.stringValue = parts.joined(separator: "  ·  ")
+        usageLabel.toolTip = "DeepSeek peak pricing: 2x on Mon–Fri 01–04 & 06–10 UTC (Beijing 09:00–12:00, 14:00–18:00). Now: " + (peak ? "PEAK (2x)" : "off-peak (1x)")
+        usageLabel.textColor = peak ? .systemOrange : .secondaryLabelColor
         refreshCurrentTabTokens()
     }
 
@@ -4885,7 +4889,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
         func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-        var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls · Est. \(costText)"
+        let peakNow = AppDelegate.deepSeekPeakNow()
+        var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls · Est. \(costText) · DeepSeek now: "
+        tip += peakNow ? "PEAK ×2" : "OFF-PEAK"
         if let ctx { tip += " · Context \(fmt(ctx)) prompt tokens" }
         tokenLabel.toolTip = tip
     }
@@ -4924,6 +4930,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let start = defaults.double(forKey: "HermesBarUsageBalanceStart")
         let spend = max(0, start - balance.amount)
         usageTodaySpend = symbol + String(format: "%.2f", spend)
+    }
+
+    private static func deepSeekPeakNow(_ date: Date = Date()) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC") ?? TimeZone(secondsFromGMT: 0)!
+        let c = cal.dateComponents([.weekday, .hour], from: date)
+        let wd = c.weekday ?? 1  // 1 = Sunday
+        let h = c.hour ?? 0
+        let isWeekday = wd >= 2 && wd <= 6
+        return isWeekday && ((1..<4).contains(h) || (6..<10).contains(h))
     }
 
     private static func todayDeepSeekUsage() -> (calls: Int, cost: Double) {
