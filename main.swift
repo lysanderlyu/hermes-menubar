@@ -4888,19 +4888,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         guard let scroll = transcriptScroll, let tc = transcript.textContainer else { return }
         panel.contentView?.layoutSubtreeIfNeeded()
-        transcript.layoutManager?.ensureLayout(for: tc)
-        let clip = scroll.contentView
-        let maxY = max(0, transcript.frame.height - clip.bounds.height)
-        if transcript.frame.height <= 0 || (maxY == 0 && retries > 0) {
-            if retries > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                    self?.restoreSessionScrollPosition(for: target, retries: retries - 1)
-                }
-            } else if pendingScrollRestoreTarget === target {
-                pendingScrollRestoreTarget = nil
+        let lm = transcript.layoutManager
+        lm?.ensureLayout(for: tc)
+        let inset = transcript.textContainerInset.height * 2
+        let usedHeight = (lm?.usedRect(for: tc).height ?? 0) + inset
+        if usedHeight > 1 {
+            // With non-contiguous layout the text view's frame can still hold the
+            // previous tab's height; sync it to the laid-out content before scrolling.
+            let targetHeight = max(usedHeight, scroll.contentView.bounds.height)
+            if abs(transcript.frame.height - targetHeight) > 1 {
+                var frame = transcript.frame
+                frame.size.height = targetHeight
+                transcript.frame = frame
+            }
+        } else if retries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.restoreSessionScrollPosition(for: target, retries: retries - 1)
             }
             return
         }
+        let clip = scroll.contentView
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
         let y: CGFloat
         if target.scrollAtBottom {
             y = maxY
@@ -4917,9 +4925,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 guard let self, self.sessions.indices.contains(self.currentIndex), self.sessions[self.currentIndex] === target else { return }
                 if abs(clip.bounds.origin.y - y) > 1 {
-                    self.scrollTargetY = y
-                    clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
-                    scroll.reflectScrolledClipView(clip)
+                    self.restoreSessionScrollPosition(for: target, retries: retries - 1)
                 }
             }
         }
@@ -5112,6 +5118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         let shouldStickToBottom: Bool = {
+            guard pendingScrollRestoreTarget == nil else { return false }
             guard let scroll = transcriptScroll else { return true }
             let clip = scroll.contentView
             let maxY = max(0, transcript.frame.height - clip.bounds.height)
