@@ -215,6 +215,12 @@ func copyURLFileToPasteboard(_ url: URL) {
 
 final class TabButton: NSButton {
     var onRename: (() -> Void)?
+    var onBeginDrag: (() -> Void)?
+    var onDrag: ((NSPoint) -> Void)?
+    var onEndDrag: ((NSPoint) -> Void)?
+    private var pressPoint: NSPoint?
+    private var pressClickCount = 1
+    private var isDraggingTab = false
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
@@ -226,6 +232,37 @@ final class TabButton: NSButton {
 
     @objc private func renameFromMenu() {
         onRename?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressPoint = event.locationInWindow
+        pressClickCount = event.clickCount
+        isDraggingTab = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = pressPoint else { return }
+        if !isDraggingTab {
+            if hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) < 4 {
+                return
+            }
+            isDraggingTab = true
+            onBeginDrag?()
+        }
+        onDrag?(event.locationInWindow)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pressPoint != nil else { return }
+        pressPoint = nil
+        if isDraggingTab {
+            isDraggingTab = false
+            onEndDrag?(event.locationInWindow)
+        } else if pressClickCount >= 2 {
+            onRename?()
+        } else {
+            performClick(nil)
+        }
     }
 }
 
@@ -553,6 +590,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
+    private var dragTabIndex: Int?
+    private var dragTabButton: TabButton?
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
     private var suggestionsScroll: NSScrollView!
@@ -767,6 +806,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let title = tabTitle(for: item, index: idx)
             let button = TabButton(title: title, target: self, action: #selector(tabButtonClicked(_:)))
             button.onRename = { [weak self] in self?.renameSession(at: idx) }
+            button.onBeginDrag = { [weak self, weak button] in
+                guard let self, let button else { return }
+                self.beginTabDrag(from: idx, button: button)
+            }
+            button.onDrag = { [weak self] point in
+                self?.updateTabDrag(at: point)
+            }
+            button.onEndDrag = { [weak self] point in
+                self?.endTabDrag(at: point)
+            }
             button.isBordered = false
             button.wantsLayer = true
             button.layer?.cornerRadius = 6
@@ -793,11 +842,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     @objc private func tabButtonClicked(_ sender: NSButton) {
         guard sender.tag >= 0 else { return }
-        if (NSApp.currentEvent?.clickCount ?? 0) >= 2 {
-            renameSession(at: sender.tag)
-        } else {
-            switchToSession(sender.tag)
+        switchToSession(sender.tag)
+    }
+
+    private func beginTabDrag(from index: Int, button: TabButton) {
+        guard index >= 0, index < sessions.count else { return }
+        dragTabIndex = index
+        dragTabButton = button
+        button.alphaValue = 0.55
+    }
+
+    private func updateTabDrag(at locationInWindow: NSPoint) {
+        guard dragTabButton != nil, tabStack != nil else { return }
+    }
+
+    private func endTabDrag(at locationInWindow: NSPoint) {
+        guard let from = dragTabIndex, from < sessions.count else {
+            dragTabIndex = nil
+            dragTabButton = nil
+            return
         }
+        dragTabButton?.alphaValue = 1.0
+        dragTabIndex = nil
+        dragTabButton = nil
+        let target = tabDropIndex(at: locationInWindow)
+        guard target != from else { return }
+        let active = currentIndex
+        let moved = sessions.remove(at: from)
+        sessions.insert(moved, at: target)
+        if from == active {
+            currentIndex = target
+        } else if from < active && target >= active {
+            currentIndex = active - 1
+        } else if from > active && target <= active {
+            currentIndex = active + 1
+        } else {
+            currentIndex = active
+        }
+        updateSessionHeader()
+        saveState()
+    }
+
+    private func tabDropIndex(at locationInWindow: NSPoint) -> Int {
+        guard tabStack != nil else { return currentIndex }
+        let point = tabStack.convert(locationInWindow, from: nil)
+        let buttons = tabStack.arrangedSubviews.compactMap { $0 as? TabButton }
+        guard !buttons.isEmpty else { return currentIndex }
+        for (idx, button) in buttons.enumerated() {
+            if point.x < button.frame.midX { return idx }
+        }
+        return buttons.count - 1
     }
 
     private func renameSession(at index: Int) {
