@@ -3279,7 +3279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func approvalChoices(for event: [String: Any]) -> [String] {
-        (event["choices"] as? [String]) ?? ["once", "deny"]
+        let raw = (event["choices"] as? [String]) ?? ["once", "deny"]
+        let order = ["once", "session", "always", "deny"]
+        return order.filter { raw.contains($0) } + raw.filter { !order.contains($0) }
     }
 
     private func approvalChoiceLabel(_ choice: String) -> String {
@@ -3355,7 +3357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         let command = event["command"] as? String ?? ""
         let description = event["description"] as? String ?? ""
-        let choices = (event["choices"] as? [String]) ?? ["once", "deny"]
+        let choices = approvalChoices(for: event)
         let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
         let generation = event["execution_generation"]
         let approvalSession = session
@@ -3371,13 +3373,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
         alert.informativeText = info
-        for (i, choice) in choices.enumerated() {
-            alert.addButton(withTitle: "\(i + 1). " + approvalChoiceLabel(choice))
+        // NSAlert lays out buttons right-to-left in the order they are added, so add
+        // them reversed to display choices left-to-right in `choices` order.
+        for (visualIndex, choice) in choices.enumerated().reversed() {
+            alert.addButton(withTitle: "\(visualIndex + 1). " + approvalChoiceLabel(choice))
         }
-        if let denyIndex = choices.firstIndex(of: "deny"), denyIndex < alert.buttons.count {
-            alert.buttons[denyIndex].keyEquivalent = "\r"
+        let denyVisualIndex = choices.firstIndex(of: "deny")
+        let denyAddedIndex = denyVisualIndex.map { choices.count - 1 - $0 }
+        if let idx = denyAddedIndex, idx >= 0, idx < alert.buttons.count {
+            alert.buttons[idx].keyEquivalent = "\r"
         }
-        for (i, button) in alert.buttons.enumerated() where i != choices.firstIndex(of: "deny") {
+        for (i, button) in alert.buttons.enumerated() where i != denyAddedIndex {
             button.keyEquivalent = ""
         }
         activeApprovalAlert = alert
@@ -3385,8 +3391,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             guard let self else { return }
             if self.closingApproval { return }
             self.activeApprovalAlert = nil
-            let idx = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-            let choice = (idx >= 0 && idx < choices.count) ? choices[idx] : "deny"
+            let addedIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let visualIndex = choices.count - 1 - addedIndex
+            let choice = (visualIndex >= 0 && visualIndex < choices.count) ? choices[visualIndex] : "deny"
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) { self.showNextApproval() }
         }
