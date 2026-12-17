@@ -11,6 +11,20 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def _clarify_choices(raw):
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            value = item.get("label") or item.get("text") or item.get("value") or item.get("title")
+            if isinstance(value, str):
+                out.append(value)
+    return out
+
+
 def _choices(raw):
     if not isinstance(raw, list) or not raw:
         return ["once", "session", "always", "deny"]
@@ -95,6 +109,19 @@ async def _emit_gateway_events(client, sid, terminal_seen):
                 "command": payload.get("command") or "",
                 "description": payload.get("description") or "",
             })
+        elif ev_type == "clarify.request":
+            emit({
+                "event": "clarify.request",
+                "run_id": sid,
+                "request_id": payload.get("prompt_id"),
+                "prompt_id": payload.get("prompt_id"),
+                "execution_generation": payload.get("execution_generation"),
+                "question": payload.get("question") or "",
+                "choices": _clarify_choices(payload.get("choices")),
+                "multi_select": bool(payload.get("multi_select")),
+            })
+        elif ev_type == "clarify.settled":
+            emit({"event": "clarify.settled", "prompt_id": payload.get("prompt_id")})
         elif ev_type == "message.complete":
             text = payload.get("text")
             if not isinstance(text, str):
@@ -150,6 +177,16 @@ async def _stdin_commands(client, sid, state):
                                      prompt_id=prompt_id, choice=cmd.get("choice") or "deny")
                 except Exception as exc:
                     emit({"event": "local.error", "text": "approval failed: %s" % exc})
+        elif kind == "clarify":
+            prompt_id = cmd.get("request_id") or cmd.get("prompt_id")
+            generation = cmd.get("execution_generation")
+            if prompt_id:
+                try:
+                    await client.rpc("clarify.respond", session_id=sid,
+                                     execution_generation=generation,
+                                     prompt_id=prompt_id, answer=cmd.get("answer") or "")
+                except Exception as exc:
+                    emit({"event": "local.error", "text": "clarify failed: %s" % exc})
         elif kind == "stop":
             try:
                 snap = await client.rpc("session.resume", session_id=sid)

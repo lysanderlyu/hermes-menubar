@@ -695,6 +695,7 @@ final class SessionStore {
     var nativeBridgeMode = ""
     var nativeBridgeTempFile: URL?
     var pendingApprovals: [[String: Any]] = []
+    var pendingClarifies: [[String: Any]] = []
     var lastProcessActivity = Date()
     var process: Process?
     var stdoutBuffer = ""
@@ -770,6 +771,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var gatewaySSEDelegate: GatewaySSEDelegate? { get { session.gatewaySSEDelegate } set { session.gatewaySSEDelegate = newValue } }
     private var gatewayRunFinished: Bool { get { session.gatewayRunFinished } set { session.gatewayRunFinished = newValue } }
     private var pendingApprovals: [[String: Any]] { get { session.pendingApprovals } set { session.pendingApprovals = newValue } }
+    private var pendingClarifies: [[String: Any]] { get { session.pendingClarifies } set { session.pendingClarifies = newValue } }
     private var lastProcessActivity: Date { get { session.lastProcessActivity } set { session.lastProcessActivity = newValue } }
     private var messageAttachments: [Int: [String]] { get { session.messageAttachments } set { session.messageAttachments = newValue } }
     private var messageTimes: [Int: Date] { get { session.messageTimes } set { session.messageTimes = newValue } }
@@ -1185,7 +1187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
-        if !item.pendingApprovals.isEmpty { return ("⚠", .systemOrange) }
+        if !item.pendingApprovals.isEmpty || !item.pendingClarifies.isEmpty { return ("⚠", .systemOrange) }
         if item.isRunning { return ("●", .systemBlue) }
         guard item.unreadDone else { return ("", .clear) }
         switch item.runState {
@@ -1564,7 +1566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var activeQueued = 0
         let inWindow = (panel?.isVisible ?? false) && NSApp.isActive
         for (idx, item) in sessions.enumerated() {
-            if !item.pendingApprovals.isEmpty {
+            if !item.pendingApprovals.isEmpty || !item.pendingClarifies.isEmpty {
                 approvalCount += 1
             } else if item.isRunning {
                 runningCount += 1
@@ -1918,6 +1920,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let choices = self.approvalChoices(for: self.pendingApprovals[0])
                 if number <= choices.count {
                     self.respondToInlineApproval(choices[number - 1])
+                    return nil
+                }
+            }
+            if let self, self.panel.isKeyWindow, !self.pendingClarifies.isEmpty,
+               self.inputField.currentEditor() != nil,
+               self.inputField.stringValue.isEmpty,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               let key = event.charactersIgnoringModifiers,
+               let number = Int(key), number >= 1 {
+                let choices = self.clarifyChoices(for: self.pendingClarifies[0])
+                if number <= choices.count {
+                    self.respondToInlineClarify(choices[number - 1])
                     return nil
                 }
             }
@@ -3013,6 +3027,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
 
+        if attachments.isEmpty, !pendingClarifies.isEmpty {
+            var answer = text
+            if let number = Int(text), number >= 1 {
+                let choices = clarifyChoices(for: pendingClarifies[0])
+                if number <= choices.count { answer = choices[number - 1] }
+            }
+            inputField.stringValue = ""
+            session.draft = ""
+            updateInputHeight()
+            hideSuggestions()
+            respondToInlineClarify(answer)
+            return
+        }
+
         if text.lowercased() == "/clear" && attachments.isEmpty {
             inputField.stringValue = ""
             hideSuggestions()
@@ -3701,6 +3729,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         case "approval.request":
             presentApproval(event)
+        case "clarify.request":
+            presentClarify(event)
+        case "clarify.settled":
+            let sid = (event["prompt_id"] as? String) ?? (event["request_id"] as? String) ?? ""
+            pendingClarifies.removeAll { (($0["prompt_id"] as? String) ?? ($0["request_id"] as? String) ?? "") == sid }
+            if !suppressUI {
+                if let idx = activeAssistantIndex { removeCachedMessage(idx) }
+                renderTranscript()
+                updateSessionTabs()
+                updateUnreadBadge()
+            }
         case "approval.responded":
             if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "run.completed":
@@ -4158,6 +4197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func closeActiveApproval() {
         pendingApprovals.removeAll()
+        pendingClarifies.removeAll()
         approvalPreviousApp = nil
         updateSessionTabs()
         updateUnreadBadge()
@@ -5242,6 +5282,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return out
     }
 
+    private func clarifyChoices(for event: [String: Any]) -> [String] {
+        (event["choices"] as? [String]) ?? []
+    }
+
+    private func presentClarify(_ event: [String: Any]) {
+        if let pid = event["prompt_id"] as? String, !pid.isEmpty {
+            pendingClarifies.removeAll { ($0["prompt_id"] as? String) == pid }
+        }
+        pendingClarifies.append(event)
+        if !suppressUI {
+            statusLabel.stringValue = "Waiting for your answer…"
+            if let idx = activeAssistantIndex { removeCachedMessage(idx) }
+            renderTranscript()
+            requestTranscriptScrollToEnd()
+            updateSessionTabs()
+            updateUnreadBadge()
+        }
+        if !(NSApp.isActive && panel.isVisible) {
+            let question = (event["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = UNMutableNotificationContent()
+            content.title = "Hermes needs your answer"
+            content.body = notificationPreview(question.isEmpty ? "Hermes asked a clarifying question." : question)
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            unreadCount += 1
+            updateUnreadBadge()
+        }
+    }
+
+    private func respondToInlineClarify(_ answer: String) {
+        guard !pendingClarifies.isEmpty else { return }
+        let event = pendingClarifies.removeFirst()
+        let runID = activeRunID ?? (event["run_id"] as? String ?? "")
+        let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
+        let generation = event["execution_generation"]
+        sendClarifyResponse(runID: runID, requestID: requestID, generation: generation, answer: answer)
+        if !suppressUI {
+            statusLabel.stringValue = "Answer sent"
+            if let idx = activeAssistantIndex { removeCachedMessage(idx) }
+            renderTranscript()
+            updateSessionTabs()
+            updateUnreadBadge()
+        }
+    }
+
+    private func sendClarifyResponse(runID: String, requestID: String?, generation: Any?, answer: String) {
+        if nativeBridgeProcess != nil {
+            var cmd: [String: Any] = ["cmd": "clarify", "answer": answer]
+            if let requestID = requestID { cmd["request_id"] = requestID }
+            if let generation = generation { cmd["execution_generation"] = generation }
+            writeNativeBridgeCommand(cmd)
+            return
+        }
+        guard !runID.isEmpty else { return }
+        var body: [String: Any] = ["answer": answer]
+        if let requestID = requestID { body["request_id"] = requestID }
+        if let generation = generation { body["execution_generation"] = generation }
+        gatewayRequest(path: "/v1/runs/\(runID)/clarify", method: "POST", body: body) { [weak self] result in
+            if case .failure(let error) = result {
+                self?.statusLabel.stringValue = "Clarify error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func clarifyAttributedString(for item: SessionStore, bodyFont: NSFont,
+                                         baseStyle: NSParagraphStyle) -> NSMutableAttributedString? {
+        guard let clarify = item.pendingClarifies.first else { return nil }
+        let style = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.paragraphSpacing = 1
+        style.paragraphSpacingBefore = 4
+        style.lineSpacing = 1
+        let small = max(10, bodyFont.pointSize - 1)
+        let headerFont = NSFont.systemFont(ofSize: small, weight: .semibold)
+        let bodySmall = NSFont.systemFont(ofSize: small)
+        let question = clarify["question"] as? String ?? ""
+        let choices = clarifyChoices(for: clarify)
+        let out = NSMutableAttributedString()
+        var links: [(NSRange, URL)] = []
+        out.append(NSAttributedString(string: "❓ Clarification needed\n", attributes: [
+            .font: headerFont,
+            .foregroundColor: NSColor.systemOrange,
+            .paragraphStyle: style
+        ]))
+        if !question.isEmpty {
+            out.append(NSAttributedString(string: question + "\n", attributes: [
+                .font: bodySmall,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: style
+            ]))
+        }
+        if choices.isEmpty {
+            out.append(NSAttributedString(string: "Type your answer below and press Enter.\n", attributes: [
+                .font: bodySmall,
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: style
+            ]))
+        } else {
+            for (choiceIndex, choice) in choices.enumerated() {
+                let title = " \(choiceIndex + 1) " + compactActivityText(choice, limit: 80) + " "
+                let start = out.length
+                out.append(NSAttributedString(string: title, attributes: [
+                    .font: NSFont.systemFont(ofSize: small, weight: .semibold),
+                    .foregroundColor: NSColor.labelColor,
+                    .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.22),
+                    .paragraphStyle: style
+                ]))
+                let range = NSRange(location: start, length: out.length - start)
+                if let url = URL(string: "hermesbar-clarify://choice/\(choiceIndex)") {
+                    links.append((range, url))
+                }
+                if choiceIndex < choices.count - 1 {
+                    out.append(NSAttributedString(string: "  ", attributes: [.font: bodySmall, .paragraphStyle: style]))
+                }
+            }
+            out.append(NSAttributedString(string: "\n", attributes: [.font: bodySmall, .paragraphStyle: style]))
+        }
+        let full = NSRange(location: 0, length: out.length)
+        out.addAttribute(hermesContentBlockAttribute, value: true, range: full)
+        for (range, url) in links {
+            out.addAttribute(hermesContentBlockLinkAttribute, value: url, range: range)
+        }
+        return out
+    }
+
     private func approvalAttributedString(for item: SessionStore, bodyFont: NSFont,
                                           baseStyle: NSParagraphStyle) -> NSMutableAttributedString? {
         guard let approval = item.pendingApprovals.first else { return nil }
@@ -5366,6 +5530,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let approvalBlock = approvalAttributedString(for: item, bodyFont: bodyFont, baseStyle: style) {
             block.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
             block.append(approvalBlock)
+        }
+        if let clarifyBlock = clarifyAttributedString(for: item, bodyFont: bodyFont, baseStyle: style) {
+            block.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
+            block.append(clarifyBlock)
         }
         return block
     }
@@ -6567,6 +6735,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if url.scheme?.lowercased() == "hermesbar-approval" {
             respondToInlineApproval(url.lastPathComponent)
+            return true
+        }
+        if url.scheme?.lowercased() == "hermesbar-clarify" {
+            if let idx = Int(url.lastPathComponent), let first = pendingClarifies.first {
+                let choices = clarifyChoices(for: first)
+                if idx >= 0 && idx < choices.count {
+                    respondToInlineClarify(choices[idx])
+                }
+            }
             return true
         }
         if url.isFileURL {
