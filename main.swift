@@ -712,6 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
     private var usageLabel: NSTextField!
+    private var tokenLabel: NSTextField!
     private var usageTimer: Timer?
     private var usageBalance: String?
     private var usageTodayCalls = 0
@@ -949,6 +950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func updateSessionHeader() {
+        refreshCurrentTabTokens()
         guard !suppressUI, headerLabel != nil else { return }
         headerLabel.stringValue = "Hermes"
         updateSessionTabs()
@@ -1411,6 +1413,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
+        tokenLabel = NSTextField(labelWithString: "Tokens 0")
+        tokenLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        tokenLabel.textColor = .secondaryLabelColor
+        tokenLabel.lineBreakMode = .byTruncatingTail
+        tokenLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         spinner = NSProgressIndicator()
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -1420,7 +1428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
-        let headerStack = NSStackView(views: [statusLabel])
+        let headerStack = NSStackView(views: [tokenLabel, statusLabel])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 8
@@ -4124,6 +4132,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         parts.append("\(usageTodayCalls) calls")
         usageLabel.stringValue = parts.joined(separator: "  ·  ")
+        refreshCurrentTabTokens()
+    }
+
+    private func refreshCurrentTabTokens() {
+        guard tokenLabel != nil else { return }
+        guard let sid = session.sessionID else {
+            tokenLabel.stringValue = "Tokens 0"
+            tokenLabel.toolTip = nil
+            return
+        }
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 200)
+        var inputTokens = 0, outputTokens = 0, cacheRead = 0, cacheWrite = 0, calls = 0
+        var stmt: OpaquePointer?
+        let sql = "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(api_call_count),0) FROM session_model_usage WHERE session_id=?"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, sid, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                inputTokens = Int(sqlite3_column_int64(stmt, 0))
+                outputTokens = Int(sqlite3_column_int64(stmt, 1))
+                cacheRead = Int(sqlite3_column_int64(stmt, 2))
+                cacheWrite = Int(sqlite3_column_int64(stmt, 3))
+                calls = Int(sqlite3_column_int64(stmt, 4))
+            }
+        }
+        if stmt != nil { sqlite3_finalize(stmt) }
+        let total = inputTokens + outputTokens + cacheRead + cacheWrite
+        tokenLabel.stringValue = "Tokens " + AppDelegate.compactTokenCount(total)
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+        tokenLabel.toolTip = "Input \(fmt(inputTokens)) · Output \(fmt(outputTokens)) · Cache read \(fmt(cacheRead)) · Cache write \(fmt(cacheWrite)) · \(fmt(calls)) calls"
+    }
+
+    private static func compactTokenCount(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
+        if n >= 1_000 { return String(format: "%.1fk", Double(n) / 1_000) }
+        return "\(n)"
     }
 
     private func updateTodaySpend(_ balance: (display: String, amount: Double, currency: String)) {
