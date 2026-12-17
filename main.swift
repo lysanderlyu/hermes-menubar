@@ -833,7 +833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var usageTodayCost = 0.0
     private var usageTodaySpend: String?
     private var contextTokensBySession: [String: Int] = [:]
-    private var tokenStatsCache: [String: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int)] = [:]
+    private var tokenStatsCache: [String: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int, cost: Double)] = [:]
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
     private var slashCommands: [SlashCommand] = []
@@ -4781,8 +4781,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             defer { sqlite3_close(db) }
             sqlite3_busy_timeout(db, 200)
             var inputTokens = 0, outputTokens = 0, cacheRead = 0, cacheWrite = 0, calls = 0
+            var cost = 0.0
             var stmt: OpaquePointer?
-            let sql = "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(api_call_count),0) FROM session_model_usage WHERE session_id=?"
+            let sql = "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(api_call_count),0), COALESCE(SUM(estimated_cost_usd),0) FROM session_model_usage WHERE session_id=?"
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
                 sqlite3_bind_text(stmt, 1, sid, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
                 if sqlite3_step(stmt) == SQLITE_ROW {
@@ -4791,10 +4792,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     cacheRead = Int(sqlite3_column_int64(stmt, 2))
                     cacheWrite = Int(sqlite3_column_int64(stmt, 3))
                     calls = Int(sqlite3_column_int64(stmt, 4))
+                    cost = sqlite3_column_double(stmt, 5)
                 }
             }
             if stmt != nil { sqlite3_finalize(stmt) }
-            let stats = (input: inputTokens, output: outputTokens, cacheRead: cacheRead, cacheWrite: cacheWrite, calls: calls)
+            let stats = (input: inputTokens, output: outputTokens, cacheRead: cacheRead, cacheWrite: cacheWrite, calls: calls, cost: cost)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tokenStatsCache[sid] = stats
@@ -4804,15 +4806,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    private func applyTokenLabel(sid: String, stats: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int)) {
+    private func applyTokenLabel(sid: String, stats: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int, cost: Double)) {
         guard tokenLabel != nil, session.sessionID == sid else { return }
         let ioTotal = stats.input + stats.output
         let ctx = contextTokensBySession[sid]
-        tokenLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal) + " · Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
+        let costText = String(format: "$%.2f", stats.cost)
+        tokenLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal) + " · " + costText + " · Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
         func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-        var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls"
+        var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls · Est. \(costText)"
         if let ctx { tip += " · Context \(fmt(ctx)) prompt tokens" }
         tokenLabel.toolTip = tip
     }
