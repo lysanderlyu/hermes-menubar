@@ -731,8 +731,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ?? "\(home)/.hermes/hermes-agent/.hermes/bin/hermes"
     }
 
+    private func installMainMenu() {
+        // Accessory apps still need an Edit menu: AppKit routes Cmd+C/V/X/Z/A
+        // through menu key equivalents, otherwise only custom-handled keys work.
+        let mainMenu = NSMenu()
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
         if !CommandLine.arguments.contains("--allow-multiple") {
             let bid = Bundle.main.bundleIdentifier ?? "com.lysander.hermesbar"
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid).filter {
@@ -1311,7 +1330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
-        panel.level = .floating
+        panel.level = .normal
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -1604,6 +1623,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             if event.modifierFlags.contains(.control),
+               event.keyCode == 48,
+               let self, self.sessions.count > 1 {
+                let step = event.modifierFlags.contains(.shift) ? -1 : 1
+                self.switchToSession((self.currentIndex + step + self.sessions.count) % self.sessions.count)
+                return nil
+            }
+            if event.modifierFlags.contains(.control),
                event.modifierFlags.contains(.shift),
                let self, self.sessions.count > 1 {
                 if event.keyCode == 123 {
@@ -1623,6 +1649,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return nil
             }
             if event.modifierFlags.contains(.control),
+               let self, self.panel.isVisible {
+                let key = event.charactersIgnoringModifiers?.lowercased()
+                if key == "u" || key == "d",
+                   (self.inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+                    let half = (self.transcriptScroll?.contentView.bounds.height ?? 300) * 0.5
+                    self.scrollTranscript(by: key == "u" ? -half : half)
+                    return nil
+                }
+            }
+            if event.modifierFlags.contains(.control),
                event.charactersIgnoringModifiers?.lowercased() == "c",
                self?.isRunning == true {
                 self?.interruptCurrentRequest()
@@ -1635,9 +1671,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return nil
             }
             if event.modifierFlags.contains(.option),
+               event.keyCode == 0,
+               self?.panel.isVisible == true {
+                self?.selectAllInputText()
+                return nil
+            }
+            if event.modifierFlags.contains(.option),
                event.keyCode == 17,
                self?.panel.isVisible == true {
                 self?.newSession()
+                return nil
+            }
+            if event.modifierFlags.contains(.option),
+               event.keyCode == 15,
+               self?.panel.isVisible == true {
+                self?.renameSession(at: self?.currentIndex ?? 0)
                 return nil
             }
             if event.modifierFlags.contains(.command),
@@ -1661,8 +1709,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self?.newSession()
                     return nil
                 }
+                if key == "r" {
+                    self?.renameSession(at: self?.currentIndex ?? 0)
+                    return nil
+                }
                 if key == "w" {
                     self?.closeCurrentSession()
+                    return nil
+                }
+                if key == "a" {
+                    self?.selectAllInputText()
                     return nil
                 }
                 if key == "c", event.modifierFlags.contains(.shift) {
@@ -1867,9 +1923,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         try? png.write(to: customIconURL)
     }
 
+    private var isInputFieldFocused: Bool {
+        guard panel.isVisible, panel.isKeyWindow else { return false }
+        if let editor = inputField.currentEditor() {
+            return panel.firstResponder === editor
+        }
+        return panel.firstResponder === inputField
+    }
+
+    private func selectAllInputText() {
+        if inputField.currentEditor() == nil {
+            panel.makeFirstResponder(inputField)
+        }
+        if let editor = inputField.currentEditor() as? NSTextView {
+            editor.selectAll(nil)
+        }
+    }
+
+    private func focusInputField() {
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(inputField)
+        if let editor = inputField.currentEditor() {
+            let end = (inputField.stringValue as NSString).length
+            editor.selectedRange = NSRange(location: end, length: 0)
+        }
+        restoreInputSource()
+        scrollTranscriptToBottomIfNeeded()
+    }
+
     private func togglePanel() {
         if panel.isVisible {
-            hidePanel()
+            if isInputFieldFocused {
+                hidePanel()
+            } else {
+                focusInputField()
+            }
         } else {
             showPanel()
         }
@@ -1894,7 +1983,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 previousApp = front
             }
         }
-        inputSourceToRestore = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        if let savedID = UserDefaults.standard.string(forKey: "HermesBarLastInputSourceID"),
+           let saved = inputSource(withID: savedID) {
+            inputSourceToRestore = saved
+        } else {
+            inputSourceToRestore = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        }
         positionPanel()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -1939,6 +2033,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         (inputField.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
     }
 
+    private func currentInputSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+    }
+
+    private func inputSource(withID id: String) -> TISInputSource? {
+        let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else {
+            return nil
+        }
+        return list.first
+    }
+
+    private func saveCurrentInputSource() {
+        if let id = currentInputSourceID() {
+            UserDefaults.standard.set(id, forKey: "HermesBarLastInputSourceID")
+        }
+    }
+
     private func restoreInputSource() {
         guard let source = inputSourceToRestore, !isComposingInline else { return }
         TISSelectInputSource(source)
@@ -1967,6 +2081,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func hidePanel() {
         if isVoiceListening { stopVoiceInput() }
+        saveCurrentInputSource()
         panel.orderOut(nil)
         inputSourceToRestore = nil
         restorePreviousApp()
@@ -1978,6 +2093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func applicationWillTerminate(_ notification: Notification) {
         if isVoiceListening { stopVoiceInput() }
+        if panel.isVisible { saveCurrentInputSource() }
         if isRunning {
             interruptedRequest = true
             if useGatewayMode {
@@ -2150,6 +2266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        lastTypingAt = Date()
         updateSuggestions()
         updateInputHeight()
         session.draft = inputField.stringValue
@@ -3136,6 +3253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeAssistantIndex = nil
         activeRequest = nil
         interruptedRequest = false
+        if revealTimer != nil { finishReveal() }
         saveState()
         renderTranscript()
         updateUnreadBadge()
@@ -3548,6 +3666,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func longestCommonPrefix(_ a: String, _ b: String) -> String {
+        var i = a.startIndex
+        var j = b.startIndex
+        var end = a.startIndex
+        while i < a.endIndex, j < b.endIndex, a[i] == b[j] {
+            i = a.index(after: i)
+            j = b.index(after: j)
+            end = i
+        }
+        return String(a[a.startIndex..<end])
+    }
+
     private func updateAssistantMessage() {
         guard let idx = activeAssistantIndex, idx < conversation.count else { return }
         if suppressUI {
@@ -3556,21 +3686,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         revealIndex = idx
         if !assistantText.hasPrefix(visibleAssistantText) {
-            visibleAssistantText = ""
+            // Final text may differ slightly from the streamed accumulation;
+            // keep the shared prefix instead of clearing and replaying it all.
+            visibleAssistantText = longestCommonPrefix(assistantText, visibleAssistantText)
         }
         if assistantText == visibleAssistantText || assistantText.isEmpty {
             conversation[idx] = ("assistant", visibleAssistantText)
             renderTranscript()
             return
         }
-        conversation[idx] = ("assistant", visibleAssistantText)
-        renderTranscript()
+        if visibleAssistantText.isEmpty {
+            conversation[idx] = ("assistant", visibleAssistantText)
+            renderTranscript()
+        }
+        // Otherwise let the reveal timer drive rendering so bursts of SSE
+        // deltas coalesce into one render per frame.
         startRevealTimer()
     }
 
     private var revealFrameRate: Double {
-        let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
-        return max(30.0, Double(screen?.maximumFramesPerSecond ?? 60))
+        // Cap at 30fps: each frame reparses the tail and relayouts the transcript,
+        // so matching a 120Hz ProMotion display just starves keyboard input.
+        return 30.0
     }
 
     private func startRevealTimer() {
@@ -3588,14 +3725,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         revealTimer = nil
     }
 
+    private var lastTypingAt: Date?
+
     private func stepReveal() {
         guard let idx = revealIndex, idx < conversation.count else {
             stopRevealTimer()
             return
         }
+        if let last = lastTypingAt, Date().timeIntervalSince(last) < 0.25 { return }
         let target = assistantText
         if !target.hasPrefix(visibleAssistantText) {
-            visibleAssistantText = ""
+            visibleAssistantText = longestCommonPrefix(target, visibleAssistantText)
         }
         if visibleAssistantText.count >= target.count {
             conversation[idx] = ("assistant", target)
@@ -5091,6 +5231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func setRunning(_ running: Bool) {
         isRunning = running
+        updateUnreadBadge()
         if suppressUI { return }
         sendButton.isEnabled = true
         inputField.isEnabled = true
