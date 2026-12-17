@@ -214,6 +214,8 @@ func copyURLFileToPasteboard(_ url: URL) {
 }
 
 final class TabButton: NSButton {
+    let titleLabel = NSTextField(labelWithString: "")
+    let statusLabel = NSTextField(labelWithString: "")
     var onRename: (() -> Void)?
     var onBeginDrag: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
@@ -221,6 +223,46 @@ final class TabButton: NSButton {
     private var pressPoint: NSPoint?
     private var pressClickCount = 1
     private var isDraggingTab = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupLabels()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupLabels()
+    }
+
+    private func setupLabels() {
+        title = ""
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.alignment = .right
+        statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(titleLabel)
+        addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusLabel.leadingAnchor, constant: -4),
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            statusLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
@@ -791,9 +833,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
             if !snippet.isEmpty { title = "\(index + 1)  \(snippet)" }
         }
-        if item.isRunning { title += "  •" }
-        else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
         return title
+    }
+
+    private func tabStatus(for item: SessionStore) -> (String, NSColor) {
+        if item.isRunning { return ("●", .systemBlue) }
+        switch item.runState {
+        case .done: return ("✓", .systemGreen)
+        case .stopped: return ("■", .systemOrange)
+        case .failed: return ("!", .systemRed)
+        default: return ("", .clear)
+        }
     }
 
     private func updateSessionTabs() {
@@ -804,7 +854,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         for (idx, item) in sessions.enumerated() {
             let title = tabTitle(for: item, index: idx)
-            let button = TabButton(title: title, target: self, action: #selector(tabButtonClicked(_:)))
+            let button = TabButton(frame: .zero)
+            button.target = self
+            button.action = #selector(tabButtonClicked(_:))
             button.onRename = { [weak self] in self?.renameSession(at: idx) }
             button.onBeginDrag = { [weak self, weak button] in
                 guard let self, let button else { return }
@@ -822,11 +874,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.layer?.backgroundColor = (idx == currentIndex
                 ? NSColor.controlAccentColor.withAlphaComponent(0.22)
                 : NSColor.clear).cgColor
-            button.attributedTitle = NSAttributedString(string: title, attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular),
-                .foregroundColor: idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
-            ])
-            button.cell?.lineBreakMode = .byTruncatingTail
+            button.titleLabel.stringValue = title
+            button.titleLabel.font = NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular)
+            button.titleLabel.textColor = idx == currentIndex ? .labelColor : .secondaryLabelColor
+            let status = tabStatus(for: item)
+            button.statusLabel.stringValue = status.0
+            button.statusLabel.textColor = status.1
             button.tag = idx
             button.toolTip = item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab"
             button.translatesAutoresizingMaskIntoConstraints = false
