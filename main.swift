@@ -869,6 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
+        if !item.pendingApprovals.isEmpty { return ("⚠", .systemOrange) }
         if item.isRunning { return ("●", .systemBlue) }
         switch item.runState {
         case .done: return ("✓", .systemGreen)
@@ -1200,13 +1201,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateUnreadBadge() {
         guard let button = statusItem.button else { return }
+        var approvalCount = 0
         var runningCount = 0
         var doneCount = 0
         var stoppedCount = 0
         var errorCount = 0
         var activeQueued = 0
         for (idx, item) in sessions.enumerated() {
-            if item.isRunning {
+            if !item.pendingApprovals.isEmpty {
+                approvalCount += 1
+            } else if item.isRunning {
                 runningCount += 1
                 if idx == currentIndex { activeQueued = item.queuedRequests.count }
             } else if item.unreadDone {
@@ -1219,6 +1223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         var parts: [String] = []
+        if approvalCount > 0 { parts.append(approvalCount > 1 ? "Approval \(approvalCount)" : "Approval") }
         if runningCount == 1 {
             parts.append(activeQueued > 0 ? "Running +\(activeQueued)" : "Running")
         } else if runningCount > 1 {
@@ -3043,6 +3048,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if !suppressUI {
                 statusLabel.stringValue = "Approval required"
             }
+            updateSessionTabs()
+            updateUnreadBadge()
         } else if activeApprovalAlert == nil {
             showNextApproval()
         }
@@ -3064,6 +3071,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             messageRenderCache.removeValue(forKey: idx)
         }
         renderTranscript()
+        updateSessionTabs()
+        updateUnreadBadge()
     }
 
     private func showNextApproval() {
@@ -3122,6 +3131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func closeActiveApproval() {
         pendingApprovals.removeAll()
+        updateSessionTabs()
+        updateUnreadBadge()
         guard let alert = activeApprovalAlert else { return }
         activeApprovalAlert = nil
         closingApproval = true
