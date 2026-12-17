@@ -946,7 +946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateSessionTabs()
     }
 
-    private func tabTitle(for item: SessionStore, index: Int) -> String {
+    private func tabBaseTitle(for item: SessionStore) -> String {
         var base = "Chat"
         if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             let compact = custom.replacingOccurrences(of: "\n", with: " ")
@@ -960,7 +960,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
             if !snippet.isEmpty { base = snippet }
         }
-        return "\(index + 1)  \(base)"
+        return base
+    }
+
+    private func tabTitle(for item: SessionStore, index: Int) -> String {
+        return "\(index + 1)  \(tabBaseTitle(for: item))"
     }
 
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
@@ -5522,7 +5526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !text.isEmpty else { return }
         if !force && NSApp.isActive && panel.isVisible { return }
         let content = UNMutableNotificationContent()
-        content.title = sessions.count > 1 ? "Hermes · Chat \(currentIndex + 1)" : "Hermes"
+        content.title = tabBaseTitle(for: session)
         content.body = notificationPreview(text)
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
