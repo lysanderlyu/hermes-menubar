@@ -315,7 +315,7 @@ final class TabButton: NSButton {
         item.target = self
         menu.addItem(item)
         menu.addItem(.separator())
-        let closeItem = NSMenuItem(title: "Close Session (Delete)…", action: #selector(closeSessionFromMenu), keyEquivalent: "")
+        let closeItem = NSMenuItem(title: "End Session (Keep History)…", action: #selector(closeSessionFromMenu), keyEquivalent: "")
         closeItem.target = self
         menu.addItem(closeItem)
         return menu
@@ -2073,7 +2073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
-            menu.addItem(makeMenuItem("Close Session (Delete)…", #selector(closeCurrentSessionPrompt)))
+            menu.addItem(makeMenuItem("End Session (Keep History)…", #selector(closeCurrentSessionPrompt)))
             menu.addItem(NSMenuItem.separator())
             let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
             menu.addItem(restartItem)
@@ -2704,7 +2704,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             switchToSession(index)
         }
         guard !isRunning else {
-            statusLabel.stringValue = "Cannot close a running session"
+            statusLabel.stringValue = "Cannot end a running session"
             return
         }
         guard let sid = sessionID, !sid.isEmpty else {
@@ -2713,11 +2713,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         let target = session
         let alert = NSAlert()
-        alert.messageText = "Close Session and Delete History?"
-        alert.informativeText = "This permanently deletes the gateway session for this tab:\n\(sid)"
+        alert.messageText = "End This Session?"
+        alert.informativeText = "The chat history stays saved. The session is marked ended and this tab closes.\n\(sid)"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Delete Session")
+        alert.addButton(withTitle: "End Session")
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertSecondButtonReturn else { return }
             self.deleteGatewaySession(id: sid, target: target)
@@ -2736,8 +2736,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Gateway config missing"
             return
         }
-        statusLabel.stringValue = "Deleting session…"
-        gatewayRequest(path: "/api/sessions/\(id)", method: "DELETE", body: nil) { [weak self] result in
+        statusLabel.stringValue = "Ending session…"
+        gatewayRequest(path: "/api/sessions/\(id)", method: "PATCH", body: ["end_reason": "closed"]) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success:
@@ -2745,11 +2745,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     if idx != self.currentIndex { self.switchToSession(idx) }
                     self.closeCurrentSession()
                 }
-                if !self.isRunning, self.statusLabel.stringValue == "Deleting session…" {
-                    self.statusLabel.stringValue = "Session deleted"
+                if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {
+                    self.statusLabel.stringValue = "Session ended"
                 }
             case .failure(let error):
-                self.statusLabel.stringValue = "Delete failed: \(error.localizedDescription)"
+                self.statusLabel.stringValue = "End failed: \(error.localizedDescription)"
             }
         }
     }
