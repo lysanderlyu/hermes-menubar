@@ -5523,7 +5523,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
+        linkifyLocalPaths(in: rebuilt, bodyFont: bodyFont)
         return rebuilt
+    }
+
+    private func linkifyLocalPaths(in attr: NSMutableAttributedString, bodyFont: NSFont) {
+        let text = attr.string as NSString
+        let full = NSRange(location: 0, length: text.length)
+        guard full.length > 0 else { return }
+        let pattern = #"(?<![A-Za-z0-9_:/])file://[^\s"'<>()\[\]{}，。；、|]+|(?<![A-Za-z0-9_:/])(?:~|/)[A-Za-z0-9._@%+\-/]+"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return }
+        let knownRoots = ["/Users/", "/Volumes/", "/tmp/", "/private/", "/Applications/", "/opt/", "/usr/", "/var/", "/etc/", "/Library/", "/dev/"]
+        let trailing = CharacterSet(charactersIn: ".,;:!?)]}，。；：！？、）》」』")
+        var matches: [(range: NSRange, url: URL)] = []
+        re.enumerateMatches(in: text as String, range: full) { match, _, _ in
+            guard let match = match else { return }
+            var r = match.range
+            var raw = text.substring(with: r)
+            while let last = raw.unicodeScalars.last, trailing.contains(last) {
+                raw.removeLast()
+                r.length -= 1
+            }
+            guard raw.count > 1 else { return }
+            var path = raw
+            if path.hasPrefix("file://") {
+                guard let u = URL(string: path), u.isFileURL else { return }
+                path = u.path
+            } else if path.hasPrefix("~") {
+                path = (path as NSString).expandingTildeInPath
+            }
+            guard path.hasPrefix("/") else { return }
+            let looksKnown = raw.hasPrefix("~/") || knownRoots.contains(where: { raw.hasPrefix($0) })
+            let exists = FileManager.default.fileExists(atPath: path)
+            guard looksKnown || exists else { return }
+            if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
+            if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
+               !ps.textBlocks.isEmpty { return }
+            matches.append((r, URL(fileURLWithPath: path)))
+        }
+        guard !matches.isEmpty else { return }
+        let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 0.5), weight: .regular)
+        for item in matches.reversed() {
+            let r = item.range
+            guard r.location + r.length <= attr.length else { continue }
+            var attrs: [NSAttributedString.Key: Any] = [
+                .link: item.url,
+                .font: mono,
+                .foregroundColor: NSColor.systemTeal,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .toolTip: "Right-click to copy path"
+            ]
+            if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil {
+                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+            }
+            attr.addAttributes(attrs, range: r)
+        }
     }
 
     private func setRunning(_ running: Bool) {
