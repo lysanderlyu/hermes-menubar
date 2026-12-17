@@ -233,6 +233,7 @@ struct ContentBlockRange {
 }
 
 let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
+let hermesInlineCodeAttribute = NSAttributedString.Key("HermesInlineCodeBg")
 let hermesContentBlockLinkAttribute = NSAttributedString.Key("HermesContentBlockLink")
 
 var internalPasteboardChangeCount = -1
@@ -414,7 +415,36 @@ final class ClickableTextView: NSTextView {
         let visible = visibleCharacterRange(for: dirtyRect)
         drawBubbles(in: visible)
         drawContentBlocks(in: visible)
+        drawInlineCodeBackgrounds(in: visible)
         super.draw(dirtyRect)
+    }
+
+    // NSAttributedString.backgroundColor paints the whole line fragment for a range that
+    // wraps across lines, which made inline-code / path highlights spill outside the bubble.
+    // We record inline code highlights under a custom attribute and draw them per glyph run.
+    private func drawInlineCodeBackgrounds(in visible: NSRange?) {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else { return }
+        let full = NSRange(location: 0, length: storage.length)
+        let limit = visible.map { NSIntersectionRange($0, full) } ?? full
+        guard limit.length > 0 else { return }
+        let origin = textContainerOrigin
+        storage.enumerateAttribute(hermesInlineCodeAttribute, in: limit) { value, range, _ in
+            guard let color = value as? NSColor, range.length > 0 else { return }
+            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { return }
+            color.setFill()
+            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedLineRect, _, lineGlyphRange, _ in
+                let inter = NSIntersectionRange(glyphRange, lineGlyphRange)
+                guard inter.length > 0 else { return }
+                var rect = lm.boundingRect(forGlyphRange: inter, in: tc)
+                rect.origin.x -= 1
+                rect.size.width += 2
+                rect.origin.x += origin.x
+                rect.origin.y = usedLineRect.origin.y + 2 + origin.y
+                rect.size.height = max(0, usedLineRect.height - 4)
+                rect.fill()
+            }
+        }
     }
 
     private func usedRect(forCharacterRange range: NSRange, layoutManager lm: NSLayoutManager) -> NSRect {
@@ -6210,7 +6240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 if inline.contains(.code) {
                     font = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
-                    parsed.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.08), range: range)
+                    parsed.addAttribute(hermesInlineCodeAttribute, value: NSColor.labelColor.withAlphaComponent(0.08), range: range)
                     parsed.addAttribute(.foregroundColor, value: NSColor.systemPink, range: range)
                 }
                 if inline.contains(.strikethrough) {
@@ -6443,8 +6473,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .toolTip: "Right-click to copy path"
             ]
-            if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil {
-                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+            if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil,
+               attr.attribute(hermesInlineCodeAttribute, at: r.location, effectiveRange: nil) == nil {
+                attrs[hermesInlineCodeAttribute] = NSColor.labelColor.withAlphaComponent(0.07)
             }
             attr.addAttributes(attrs, range: r)
         }
