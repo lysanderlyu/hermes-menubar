@@ -646,6 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private var attachments: [URL] = []
     private var previousApp: NSRunningApplication?
+    private var lastOtherApp: NSRunningApplication?
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
     private var unreadCount = 0
@@ -777,6 +778,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadGatewayConfig()
         loadSlashCommands()
         loadState()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(workspaceDidActivateApplication(_:)),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
         buildStatusItem()
         buildPanel()
         inputField.stringValue = session.draft
@@ -2008,7 +2015,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateUnreadBadge()
         updateSessionTabs()
-        if previousApp == nil {
+        if let recent = lastOtherApp, !recent.isTerminated {
+            previousApp = recent
+        } else if previousApp == nil {
             let front = NSWorkspace.shared.frontmostApplication
             if front != NSRunningApplication.current {
                 previousApp = front
@@ -2089,8 +2098,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         TISSelectInputSource(source)
     }
 
+    @objc private func workspaceDidActivateApplication(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        lastOtherApp = app
+    }
+
     private func restorePreviousApp() {
-        guard let app = previousApp, app != NSRunningApplication.current else {
+        let target = (lastOtherApp?.isTerminated == false) ? lastOtherApp : previousApp
+        guard let app = target, app != NSRunningApplication.current else {
             previousApp = nil
             return
         }
