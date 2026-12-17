@@ -436,6 +436,9 @@ final class ClickableTextView: NSTextView {
         }
         guard used.width > 0.1, used.height > 0.1 else { return nil }
         var rect = used.insetBy(dx: -10, dy: -6)
+        // The last line's used rect stops near the baseline and can leave text
+        // touching the bottom edge of the bubble; add a little extra bottom room.
+        rect.size.height += 6
         if bubble.minWidth > 0 && rect.width < bubble.minWidth + 20 {
             rect.size.width = bubble.minWidth + 20
         }
