@@ -1182,7 +1182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/sqlite3"),
               FileManager.default.fileExists(atPath: db) else { return }
         let escaped = sid.replacingOccurrences(of: "'", with: "''")
-        let sql = "BEGIN; UPDATE session_admissions SET status='terminal', outcome='cancelled_by_recovery' WHERE target_session_id='\(escaped)' AND status IN ('queued','started','unknown'); COMMIT;"
+        let sql = """
+        BEGIN;
+        UPDATE session_admissions SET status='terminal', outcome='cancelled_by_recovery' WHERE target_session_id='\(escaped)' AND status IN ('queued','started','unknown');
+        DELETE FROM session_turn_leases WHERE conversation_id='\(escaped)';
+        UPDATE gateway_routing SET entry_json=json_set(entry_json, '$.active_turn_token', NULL, '$.active_turn_started_at', NULL)
+          WHERE json_extract(entry_json, '$.session_id')='\(escaped)'
+            AND (json_extract(entry_json, '$.active_turn_token') IS NOT NULL OR json_extract(entry_json, '$.active_turn_started_at') IS NOT NULL);
+        COMMIT;
+        """
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
         p.arguments = [db, sql]
@@ -2939,6 +2947,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         fetchStaleSessionIds(offset: 0, inUse: inUse, accumulated: [])
     }
 
+    // Clears connection state (turn tokens, pending admissions, turn leases) of
+    // hermesbar sessions that are no longer open in any tab and have been idle
+    // past staleSessionMaxAge. Conversation history stays in the session store.
+
     private func fetchStaleSessionIds(offset: Int, inUse: Set<String>, accumulated: [String]) {
         gatewayRequest(path: "/api/sessions?source=api_server&limit=200&offset=\(offset)") { [weak self] result in
             guard let self, case .success(let obj) = result else { return }
@@ -2957,7 +2969,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return
             }
             for id in stale {
-                self.gatewayRequest(path: "/api/sessions/\(id)", method: "DELETE") { _ in }
+                self.cleanupStaleSession(id)
             }
         }
     }
