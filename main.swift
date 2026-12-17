@@ -1596,7 +1596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if let self, self.panel.isVisible, !self.pendingApprovals.isEmpty,
+            if let self, self.panel.isKeyWindow, !self.pendingApprovals.isEmpty,
                self.inputField.currentEditor() != nil,
                self.inputField.stringValue.isEmpty,
                event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
@@ -1608,14 +1608,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
             }
+            // A floating preview window owns Esc / Cmd+W while it is visible.
+            if let preview = self?.imagePreviewPanel, preview.isKeyWindow,
+               event.keyCode == 53 ||
+               (event.modifierFlags.contains(.command) &&
+                event.charactersIgnoringModifiers?.lowercased() == "w") {
+                preview.close()
+                self?.imagePreviewPanel = nil
+                if let self, self.panel.isVisible { self.panel.makeKeyAndOrderFront(nil) }
+                return nil
+            }
             if event.keyCode == 53 {
                 // Let a sheet (e.g. Rename Tab) handle Esc itself to cancel.
                 if self?.panel.attachedSheet != nil { return event }
-                if let preview = self?.imagePreviewPanel, preview.isVisible {
-                    preview.close()
-                    self?.imagePreviewPanel = nil
-                    return nil
-                }
                 if self?.panel.isVisible == true {
                     if self?.suggestionsVisible == true {
                         self?.hideSuggestions()
@@ -1627,14 +1632,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             if event.modifierFlags.contains(.control),
                event.keyCode == 48,
-               let self, self.sessions.count > 1 {
+               let self, self.panel.isKeyWindow, self.sessions.count > 1 {
                 let step = event.modifierFlags.contains(.shift) ? -1 : 1
                 self.switchToSession((self.currentIndex + step + self.sessions.count) % self.sessions.count)
                 return nil
             }
             if event.modifierFlags.contains(.control),
                event.modifierFlags.contains(.shift),
-               let self, self.sessions.count > 1 {
+               let self, self.panel.isKeyWindow, self.sessions.count > 1 {
                 if event.keyCode == 123 {
                     self.switchToSession((self.currentIndex - 1 + self.sessions.count) % self.sessions.count)
                     return nil
@@ -1647,12 +1652,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if event.modifierFlags.contains(.control),
                let key = event.charactersIgnoringModifiers,
                let number = Int(key), number >= 1, number <= 9,
-               let self, number - 1 < self.sessions.count {
+               let self, self.panel.isKeyWindow, number - 1 < self.sessions.count {
                 self.switchToSession(number - 1)
                 return nil
             }
             if event.modifierFlags.contains(.control),
-               let self, self.panel.isVisible {
+               let self, self.panel.isKeyWindow {
                 let key = event.charactersIgnoringModifiers?.lowercased()
                 if key == "u" || key == "d",
                    (self.inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
@@ -1663,36 +1668,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             if event.modifierFlags.contains(.control),
                event.charactersIgnoringModifiers?.lowercased() == "c",
+               self?.panel.isKeyWindow == true,
                self?.isRunning == true {
                 self?.interruptCurrentRequest()
                 return nil
             }
             if event.modifierFlags.contains(.control),
                event.charactersIgnoringModifiers?.lowercased() == "t",
-               self?.panel.isVisible == true {
+               self?.panel.isKeyWindow == true {
                 self?.toggleVoiceInput()
                 return nil
             }
             if event.modifierFlags.contains(.option),
                event.keyCode == 0,
-               self?.panel.isVisible == true {
+               self?.panel.isKeyWindow == true {
                 self?.selectAllInputText()
                 return nil
             }
             if event.modifierFlags.contains(.option),
                event.keyCode == 17,
-               self?.panel.isVisible == true {
+               self?.panel.isKeyWindow == true {
                 self?.newSession()
                 return nil
             }
             if event.modifierFlags.contains(.option),
                event.keyCode == 15,
-               self?.panel.isVisible == true {
+               self?.panel.isKeyWindow == true {
                 self?.renameSession(at: self?.currentIndex ?? 0)
                 return nil
             }
             if event.modifierFlags.contains(.command),
-               self?.panel.isVisible == true {
+               self?.panel.isKeyWindow == true {
                 let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
                 if let number = Int(key), number >= 1, number <= 9 {
                     if let self, number - 1 < self.sessions.count {
@@ -2080,6 +2086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             panel.makeFirstResponder(inputField)
         }
         restoreInputSource()
+        if unreadCount != 0 { unreadCount = 0 }
         if sessions.contains(where: { $0.unreadDone }) {
             for item in sessions { item.unreadDone = false }
             updateSessionTabs()
