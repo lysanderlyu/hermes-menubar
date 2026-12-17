@@ -261,6 +261,7 @@ final class TabButton: NSButton {
     let titleLabel = NSTextField(labelWithString: "")
     let statusLabel = NSTextField(labelWithString: "")
     var onRename: (() -> Void)?
+    var onCloseSession: (() -> Void)?
     var onBeginDrag: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onEndDrag: ((NSPoint) -> Void)?
@@ -313,11 +314,19 @@ final class TabButton: NSButton {
         let item = NSMenuItem(title: "Rename Tab…", action: #selector(renameFromMenu), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
+        menu.addItem(.separator())
+        let closeItem = NSMenuItem(title: "Close Session (Delete)…", action: #selector(closeSessionFromMenu), keyEquivalent: "")
+        closeItem.target = self
+        menu.addItem(closeItem)
         return menu
     }
 
     @objc private func renameFromMenu() {
         onRename?()
+    }
+
+    @objc private func closeSessionFromMenu() {
+        onCloseSession?()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1165,6 +1174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 tabStack.addArrangedSubview(button)
             }
             button.onRename = { [weak self] in self?.renameSession(at: idx) }
+            button.onCloseSession = { [weak self] in self?.closeSession(at: idx) }
             button.onBeginDrag = { [weak self, weak button] in
                 guard let self, let button else { return }
                 self.beginTabDrag(from: idx, button: button)
@@ -2058,6 +2068,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
+            menu.addItem(makeMenuItem("Close Session (Delete)…", #selector(closeCurrentSessionPrompt)))
+            menu.addItem(NSMenuItem.separator())
             let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
             menu.addItem(restartItem)
             menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
@@ -2675,6 +2687,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         saveState()
         panel.makeFirstResponder(inputField)
+    }
+
+    @objc private func closeCurrentSessionPrompt() {
+        closeSession(at: currentIndex)
+    }
+
+    private func closeSession(at index: Int) {
+        guard index >= 0, index < sessions.count else { return }
+        if index != currentIndex {
+            switchToSession(index)
+        }
+        guard !isRunning else {
+            statusLabel.stringValue = "Cannot close a running session"
+            return
+        }
+        guard let sid = sessionID, !sid.isEmpty else {
+            statusLabel.stringValue = "No gateway session to delete"
+            return
+        }
+        let target = session
+        let alert = NSAlert()
+        alert.messageText = "Close Session and Delete History?"
+        alert.informativeText = "This permanently deletes the gateway session for this tab:\n\(sid)"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete Session")
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn else { return }
+            self.deleteGatewaySession(id: sid, target: target)
+        }
+        if panel.isVisible {
+            alert.beginSheetModal(for: panel) { response in
+                finish(response)
+            }
+        } else {
+            finish(alert.runModal())
+        }
+    }
+
+    private func deleteGatewaySession(id: String, target: SessionStore) {
+        guard loadGatewayConfig() else {
+            statusLabel.stringValue = "Gateway config missing"
+            return
+        }
+        statusLabel.stringValue = "Deleting session…"
+        gatewayRequest(path: "/api/sessions/\(id)", method: "DELETE", body: nil) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                if let idx = self.sessions.firstIndex(where: { $0 === target }) {
+                    if idx != self.currentIndex { self.switchToSession(idx) }
+                    self.closeCurrentSession()
+                }
+                if !self.isRunning, self.statusLabel.stringValue == "Deleting session…" {
+                    self.statusLabel.stringValue = "Session deleted"
+                }
+            case .failure(let error):
+                self.statusLabel.stringValue = "Delete failed: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func closeCurrentSession() {
