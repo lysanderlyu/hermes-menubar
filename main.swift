@@ -1383,7 +1383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
         panel.level = .normal
-        panel.collectionBehavior = []
+        panel.collectionBehavior = [.canJoinAllSpaces]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 420, height: 260)
