@@ -778,6 +778,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadGatewayConfig()
         loadSlashCommands()
         loadState()
+        if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
+           let appIcon = NSImage(contentsOfFile: iconPath) {
+            NSApp.applicationIconImage = appIcon
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(workspaceDidActivateApplication(_:)),

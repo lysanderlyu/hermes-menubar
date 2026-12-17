@@ -44,6 +44,9 @@ fi
 if [ -f "AppIcon.icns" ]; then
   cp "AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
+if [ -f "Assets.car" ]; then
+  cp "Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
+fi
 if [ -f "commands.json" ]; then
   cp "commands.json" "$APP_DIR/Contents/Resources/commands.json"
 fi
