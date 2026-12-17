@@ -2592,7 +2592,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func switchToSession(_ index: Int) {
         guard index >= 0, index < sessions.count, index != currentIndex else { return }
-        let timingStart = CFAbsoluteTimeGetCurrent()
         syncActiveUIState()
         if revealTimer != nil { finishReveal() }
         stopWatchdog()
@@ -2605,7 +2604,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachments = session.pendingAttachments
         updateAttachmentLabel()
         updateSessionHeader()
-        let timingHeader = CFAbsoluteTimeGetCurrent()
         if isRunning {
             spinner.isHidden = false
             spinner.startAnimation(nil)
@@ -2623,23 +2621,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         pendingScrollRestoreTarget = session
         renderTranscript()
-        let timingRender = CFAbsoluteTimeGetCurrent()
         restoreSessionScrollPosition(for: session)
-        let timingRestore = CFAbsoluteTimeGetCurrent()
         updateUnreadBadge()
         if panel.isVisible, panel.isKeyWindow, inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
         scheduleStateSave()
-        let timingEnd = CFAbsoluteTimeGetCurrent()
-        if timingEnd - timingStart > 0.015 {
-            appendTimingLog(String(format: "switch tab=%d total=%.1fms header=%.1fms render=%.1fms restore=%.1fms rest=%.1fms",
-                                   index + 1, (timingEnd - timingStart) * 1000,
-                                   (timingHeader - timingStart) * 1000,
-                                   (timingRender - timingHeader) * 1000,
-                                   (timingRestore - timingRender) * 1000,
-                                   (timingEnd - timingRestore) * 1000))
-        }
     }
 
     @objc private func chooseAttachments() {
@@ -4819,11 +4806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
               let prefixSession = streamPrefixSession, prefixSession === session,
               streamPrefixMessageIndex == idx,
               streamPrefixConversationCount == conversation.count,
-              abs(streamPrefixFontSize - fontSize) < 0.01 else {
-            appendTimingLog("  stream miss: basic idx=\(activeAssistantIndex ?? -1) count=\(conversation.count) prefix=\(streamPrefixSession != nil) same=\(streamPrefixSession === session) pidx=\(streamPrefixMessageIndex) pcount=\(streamPrefixConversationCount)")
-            return false
-        }
-        let streamStart = CFAbsoluteTimeGetCurrent()
+              abs(streamPrefixFontSize - fontSize) < 0.01 else { return false }
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let scrollWidth = transcriptScroll?.contentSize.width ?? 600
@@ -4832,10 +4815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let usableWidth = max(220, containerWidth - padding * 2)
         let maxBubbleWidth = max(180, min(usableWidth - 12, usableWidth * 0.78))
         guard abs(streamPrefixUsableWidth - usableWidth) < 0.5,
-              streamPrefixLength >= 0, streamPrefixLength <= storage.length else {
-            appendTimingLog(String(format: "  stream miss: width %.1f vs %.1f prefixLen=%d storage=%d", streamPrefixUsableWidth, usableWidth, streamPrefixLength, storage.length))
-            return false
-        }
+              streamPrefixLength >= 0, streamPrefixLength <= storage.length else { return false }
         let edge: CGFloat = 6
         let text = conversation[idx].1
         let isPlaceholder = text.isEmpty && isRunning && activeAssistantIndex == idx
@@ -4889,26 +4869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let scroll = transcriptScroll {
             scrollTargetY = scroll.contentView.bounds.origin.y
         }
-        let streamEnd = CFAbsoluteTimeGetCurrent()
-        if streamEnd - streamStart > 0.015 {
-            appendTimingLog(String(format: "  stream tail total=%.1fms", (streamEnd - streamStart) * 1000))
-        }
         return true
-    }
-
-    private func appendTimingLog(_ line: String) {
-        let path = "/tmp/hermesbar-tab-timing.log"
-        let msg = String(format: "%.0f ", Date().timeIntervalSince1970 * 1000) + line + "\n"
-        guard let data = msg.data(using: .utf8) else { return }
-        let url = URL(fileURLWithPath: path)
-        if FileManager.default.fileExists(atPath: path),
-           let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: url)
-        }
     }
 
     private func captureCurrentScrollPosition() {
@@ -4967,7 +4928,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func renderTranscript() {
         guard !suppressUI else { return }
         if updateStreamingTailIfPossible() { return }
-        let rt0 = CFAbsoluteTimeGetCurrent()
         clearStreamingPrefix()
         let plan = buildImageRenderPlan()
         if plan != session.lastImageRenderPlan {
@@ -5151,7 +5111,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
-        let rtLoop = CFAbsoluteTimeGetCurrent()
         let shouldStickToBottom: Bool = {
             guard let scroll = transcriptScroll else { return true }
             let clip = scroll.contentView
@@ -5159,30 +5118,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return maxY - clip.bounds.origin.y <= 24
         }()
         transcript.textStorage?.setAttributedString(out)
-        let rtSet = CFAbsoluteTimeGetCurrent()
         transcript.setBubbles(bubbles)
         transcript.setContentBlocks(contentBlocks)
-        let rtFlags = CFAbsoluteTimeGetCurrent()
         if shouldStickToBottom {
             transcript.scrollToEndOfDocument(nil)
         }
-        let rtScroll = CFAbsoluteTimeGetCurrent()
         if let scroll = transcriptScroll {
             scrollTargetY = scroll.contentView.bounds.origin.y
         }
         storeStreamingPrefixIfPossible(bubbles: bubbles, contentBlocks: contentBlocks, usableWidth: usableWidth)
-        let rtEnd = CFAbsoluteTimeGetCurrent()
-        if rtEnd - rt0 > 0.015 {
-            appendTimingLog(String(format: "  render session=%@ msgs=%d chars=%d total=%.1fms loop=%.1fms set=%.1fms flags=%.1fms scroll=%.1fms tail=%.1fms stick=%d",
-                                   session.customTitle ?? "?", conversation.count, out.length,
-                                   (rtEnd - rt0) * 1000,
-                                   (rtLoop - rt0) * 1000,
-                                   (rtSet - rtLoop) * 1000,
-                                   (rtFlags - rtSet) * 1000,
-                                   (rtScroll - rtFlags) * 1000,
-                                   (rtEnd - rtScroll) * 1000,
-                                   shouldStickToBottom ? 1 : 0))
-        }
     }
 
     @objc private func decreaseFont() { setFontSize(fontSize - 1) }
