@@ -3356,6 +3356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 removeCachedMessage(idx)
             }
             renderTranscript()
+            requestTranscriptScrollToEnd()
             if !suppressUI {
                 statusLabel.stringValue = "Approval required"
             }
@@ -3364,6 +3365,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else if activeApprovalAlert == nil {
             showNextApproval()
         }
+    }
+
+    private func requestTranscriptScrollToEnd() {
+        if let scroll = transcriptScroll {
+            let clip = scroll.contentView
+            let maxY = max(0, transcript.frame.height - clip.bounds.height)
+            scrollTargetY = maxY
+        }
+        transcript.scrollToEndOfDocument(nil)
     }
 
     private func respondToInlineApproval(_ choice: String) {
@@ -4192,52 +4202,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .foregroundColor: NSColor.secondaryLabelColor,
             .paragraphStyle: style
         ]))
-        var approvalLinks: [(NSRange, URL)] = []
-        if let approval = item.pendingApprovals.first {
-            let command = approval["command"] as? String ?? ""
-            let description = approval["description"] as? String ?? ""
-            let choices = approvalChoices(for: approval)
-            out.append(NSAttributedString(string: "⚠ Approval required\n", attributes: [
-                .font: headerFont,
-                .foregroundColor: NSColor.systemOrange,
-                .paragraphStyle: style
-            ]))
-            let monoSmall = NSFont.monospacedSystemFont(ofSize: small, weight: .regular)
-            if !command.isEmpty {
-                out.append(NSAttributedString(string: compactActivityText(command, limit: 240) + "\n", attributes: [
-                    .font: monoSmall,
-                    .foregroundColor: NSColor.labelColor,
-                    .paragraphStyle: style
-                ]))
-            }
-            if !description.isEmpty {
-                out.append(NSAttributedString(string: compactActivityText(description, limit: 240) + "\n", attributes: [
-                    .font: bodySmall,
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .paragraphStyle: style
-                ]))
-            }
-            for (choiceIndex, choice) in choices.enumerated() {
-                let title = " \(choiceIndex + 1) " + approvalChoiceLabel(choice) + " "
-                let start = out.length
-                out.append(NSAttributedString(string: title, attributes: [
-                    .font: NSFont.systemFont(ofSize: small, weight: .semibold),
-                    .foregroundColor: NSColor.labelColor,
-                    .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.22),
-                    .paragraphStyle: style
-                ]))
-                let range = NSRange(location: start, length: out.length - start)
-                if let url = URL(string: "hermesbar-approval://choice/\(choice)") {
-                    approvalLinks.append((range, url))
-                }
-                if choiceIndex < choices.count - 1 {
-                    out.append(NSAttributedString(string: "  ", attributes: [.font: bodySmall, .paragraphStyle: style]))
-                }
-            }
-            out.append(NSAttributedString(string: "\n", attributes: [.font: bodySmall, .paragraphStyle: style]))
-        }
         if expanded {
-            for step in steps {
+            // Keep the expanded step list inside the current window height so the
+            // newest activity (and the approval prompt below the reply) stays visible.
+            let measureWidth = max(120, (transcriptScroll?.contentSize.width ?? 560) - 28)
+            let viewportHeight = transcriptScroll?.contentSize.height ?? 300
+            let maxStepsHeight = max(90, viewportHeight * 0.4)
+            var renderedSteps: [(NSMutableAttributedString, CGFloat)] = []
+            var usedHeight: CGFloat = 0
+            var omittedCount = 0
+            for step in steps.reversed() {
                 let icon: String
                 let iconColor: NSColor
                 if step.kind == "reasoning" {
@@ -4253,6 +4227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     icon = "✓"
                     iconColor = .systemGreen
                 }
+                let lineAttr = NSMutableAttributedString()
                 let title = step.kind == "reasoning" ? "Analysis" : step.title
                 var line = title
                 let detail = compactActivityText(step.detail, limit: 320)
@@ -4261,12 +4236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     line += String(format: " · %.1fs", d)
                 }
                 if !step.isRunning && step.isError { line += " · failed" }
-                out.append(NSAttributedString(string: "\(icon) ", attributes: [
+                lineAttr.append(NSAttributedString(string: "\(icon) ", attributes: [
                     .font: bodySmall,
                     .foregroundColor: iconColor,
                     .paragraphStyle: style
                 ]))
-                out.append(NSAttributedString(string: line + "\n", attributes: [
+                lineAttr.append(NSAttributedString(string: line + "\n", attributes: [
                     .font: bodySmall,
                     .foregroundColor: NSColor.secondaryLabelColor,
                     .paragraphStyle: style
@@ -4274,13 +4249,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if let result = step.result, !result.isEmpty {
                     let compactResult = compactActivityText(result, limit: 240)
                     if !compactResult.isEmpty {
-                        out.append(NSAttributedString(string: "   → " + compactResult + "\n", attributes: [
+                        lineAttr.append(NSAttributedString(string: "   → " + compactResult + "\n", attributes: [
                             .font: bodySmall,
                             .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.85),
                             .paragraphStyle: style
                         ]))
                     }
                 }
+                let measured = lineAttr.boundingRect(
+                    with: NSSize(width: measureWidth, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                )
+                let lineHeight = ceil(measured.height) + 2
+                if !renderedSteps.isEmpty && usedHeight + lineHeight > maxStepsHeight {
+                    omittedCount = steps.count - renderedSteps.count
+                    break
+                }
+                renderedSteps.append((lineAttr, lineHeight))
+                usedHeight += lineHeight
+            }
+            if omittedCount > 0 {
+                out.append(NSAttributedString(string: "… \(omittedCount) earlier step\(omittedCount == 1 ? "" : "s")\n", attributes: [
+                    .font: bodySmall,
+                    .foregroundColor: NSColor.tertiaryLabelColor,
+                    .paragraphStyle: style
+                ]))
+            }
+            for (attr, _) in renderedSteps.reversed() {
+                out.append(attr)
             }
         }
         guard out.length > 0 else { return nil }
@@ -4289,6 +4285,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let link = URL(string: "hermesbar-activity://toggle/\(index)") {
             out.addAttribute(hermesContentBlockLinkAttribute, value: link, range: full)
         }
+        return out
+    }
+
+    private func approvalAttributedString(for item: SessionStore, bodyFont: NSFont,
+                                          baseStyle: NSParagraphStyle) -> NSMutableAttributedString? {
+        guard let approval = item.pendingApprovals.first else { return nil }
+        let style = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.paragraphSpacing = 1
+        style.paragraphSpacingBefore = 4
+        style.lineSpacing = 1
+        let small = max(10, bodyFont.pointSize - 1)
+        let headerFont = NSFont.systemFont(ofSize: small, weight: .semibold)
+        let bodySmall = NSFont.systemFont(ofSize: small)
+        let command = approval["command"] as? String ?? ""
+        let description = approval["description"] as? String ?? ""
+        let choices = approvalChoices(for: approval)
+        let out = NSMutableAttributedString()
+        var approvalLinks: [(NSRange, URL)] = []
+        out.append(NSAttributedString(string: "⚠ Approval required\n", attributes: [
+            .font: headerFont,
+            .foregroundColor: NSColor.systemOrange,
+            .paragraphStyle: style
+        ]))
+        let monoSmall = NSFont.monospacedSystemFont(ofSize: small, weight: .regular)
+        if !command.isEmpty {
+            out.append(NSAttributedString(string: compactActivityText(command, limit: 240) + "\n", attributes: [
+                .font: monoSmall,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: style
+            ]))
+        }
+        if !description.isEmpty {
+            out.append(NSAttributedString(string: compactActivityText(description, limit: 240) + "\n", attributes: [
+                .font: bodySmall,
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: style
+            ]))
+        }
+        for (choiceIndex, choice) in choices.enumerated() {
+            let title = " \(choiceIndex + 1) " + approvalChoiceLabel(choice) + " "
+            let start = out.length
+            out.append(NSAttributedString(string: title, attributes: [
+                .font: NSFont.systemFont(ofSize: small, weight: .semibold),
+                .foregroundColor: NSColor.labelColor,
+                .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.22),
+                .paragraphStyle: style
+            ]))
+            let range = NSRange(location: start, length: out.length - start)
+            if let url = URL(string: "hermesbar-approval://choice/\(choice)") {
+                approvalLinks.append((range, url))
+            }
+            if choiceIndex < choices.count - 1 {
+                out.append(NSAttributedString(string: "  ", attributes: [.font: bodySmall, .paragraphStyle: style]))
+            }
+        }
+        out.append(NSAttributedString(string: "\n", attributes: [.font: bodySmall, .paragraphStyle: style]))
+        let full = NSRange(location: 0, length: out.length)
+        out.addAttribute(hermesContentBlockAttribute, value: true, range: full)
         for (range, url) in approvalLinks {
             out.addAttribute(hermesContentBlockLinkAttribute, value: url, range: range)
         }
@@ -4339,6 +4393,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
                                                 contentWidth: maxBubbleWidth - 24,
                                                 maxImageWidth: maxBubbleWidth - 24))
+        }
+        if let approvalBlock = approvalAttributedString(for: item, bodyFont: bodyFont, baseStyle: style) {
+            block.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
+            block.append(approvalBlock)
         }
         return block
     }
