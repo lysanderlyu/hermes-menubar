@@ -108,7 +108,7 @@ enum RunState {
 }
 
 final class PanelTintView: NSView {
-    var tintAlpha: CGFloat = 0.20
+    var tintAlpha: CGFloat = 0.08
 
     override var wantsUpdateLayer: Bool { true }
 
