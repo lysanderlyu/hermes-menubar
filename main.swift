@@ -1144,9 +1144,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         for item in sessions {
             finalizeLoadedSession(item)
         }
-        for item in sessions {
-            if let sid = item.sessionID {
-                cleanupStaleSession(sid)
+        // Only clear legacy API-server connection state, and only when this is the
+        // sole HermesBar instance. Calling this for `local-*` sessions (or from a
+        // temporary/test copy sharing real state) deletes the live gateway turn
+        // lease and aborts an in-flight reply with storage_unavailable.
+        let runningCopies = NSRunningApplication.runningApplications(
+            withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
+        ).filter { !$0.isTerminated }
+        if runningCopies.count <= 1 {
+            for item in sessions {
+                if let sid = item.sessionID, sid.hasPrefix("hermesbar-") {
+                    cleanupStaleSession(sid)
+                }
             }
         }
     }
