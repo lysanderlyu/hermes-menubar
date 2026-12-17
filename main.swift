@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 import ImageIO
 import SQLite3
 
+typealias MessageRenderCacheEntry = (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString, contentBlocks: [NSRange])
+
 final class HermesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -604,6 +606,9 @@ final class SessionStore {
     var messageTimes: [Int: Date] = [:]
     var scrollOffset: CGFloat?
     var scrollAtBottom = true
+    var messageRenderCache: [Int: MessageRenderCacheEntry] = [:]
+    var messageRenderCacheWeights: [Int: Int] = [:]
+    var lastImageRenderPlan: [Int: Int] = [:]
 
     func removeMessageTime(at idx: Int) {
         messageTimes.removeValue(forKey: idx)
@@ -701,13 +706,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var currentMessageCacheImages = true
     private var currentMessageImageBudget = 0
     private var currentImageRenderPlan: [Int: Int] = [:]
-    private var lastImageRenderPlan: [Int: Int] = [:]
     private let imageRenderWindowMessages = 40
     private let imageRenderMaxTotal = 8
     private let imageRenderMaxPerMessage = 4
-    private let messageRenderCacheMaxWeight = 12_000
-    private let messageRenderCacheMaxTotalWeight = 80_000
-    private var messageRenderCacheWeights: [Int: Int] = [:]
+    private let messageRenderCacheMaxWeight = 40_000
+    private let messageRenderCacheMaxTotalWeight = 240_000
     private let localImageCacheMaxMessageChars = 2_000
     private var memoryTimer: Timer?
     private var clipboardTimer: Timer?
@@ -721,7 +724,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
     private var pendingDraft = ""
-    private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString, contentBlocks: [NSRange])] = [:]
+    private var messageRenderCache: [Int: MessageRenderCacheEntry] {
+        get { session.messageRenderCache }
+        set { session.messageRenderCache = newValue }
+    }
+    private var messageRenderCacheWeights: [Int: Int] {
+        get { session.messageRenderCacheWeights }
+        set { session.messageRenderCacheWeights = newValue }
+    }
     private var streamPrefixSession: SessionStore?
     private var streamPrefixMessageIndex = -1
     private var streamPrefixConversationCount = 0
@@ -4323,7 +4333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             remoteImageCache.removeAllObjects()
             clearMessageRenderCache()
             clearStreamingPrefix()
-            lastImageRenderPlan = [:]
+            for item in sessions { item.lastImageRenderPlan = [:] }
             currentImageRenderPlan = [:]
             renderTranscript()
             return
@@ -4332,7 +4342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             memoryPressureCompactImages = false
             clearMessageRenderCache()
             clearStreamingPrefix()
-            lastImageRenderPlan = [:]
+            for item in sessions { item.lastImageRenderPlan = [:] }
             renderTranscript()
         }
     }
@@ -4343,8 +4353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func clearMessageRenderCache() {
-        messageRenderCache.removeAll()
-        messageRenderCacheWeights.removeAll()
+        for item in sessions {
+            item.messageRenderCache.removeAll()
+            item.messageRenderCacheWeights.removeAll()
+        }
     }
 
     private func enforceMessageRenderCacheLimit(keeping current: Int) {
@@ -4891,9 +4903,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if updateStreamingTailIfPossible() { return }
         clearStreamingPrefix()
         let plan = buildImageRenderPlan()
-        if plan != lastImageRenderPlan {
-            clearMessageRenderCache()
-            lastImageRenderPlan = plan
+        if plan != session.lastImageRenderPlan {
+            session.messageRenderCache.removeAll()
+            session.messageRenderCacheWeights.removeAll()
+            session.lastImageRenderPlan = plan
         }
         currentImageRenderPlan = plan
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
