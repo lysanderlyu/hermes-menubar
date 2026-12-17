@@ -3385,6 +3385,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
         alert.informativeText = info
+        if let appIcon = NSApp.applicationIconImage {
+            alert.icon = appIcon
+        }
 
         // Keep the native alert look but place our own horizontal button row in
         // the accessory view; the built-in button is hidden to collapse its row.
