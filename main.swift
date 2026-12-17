@@ -3503,11 +3503,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         startRevealTimer()
     }
 
+    private var revealFrameRate: Double {
+        let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        return max(30.0, Double(screen?.maximumFramesPerSecond ?? 60))
+    }
+
     private func startRevealTimer() {
         guard !suppressUI, revealTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / revealFrameRate, repeats: true) { [weak self] _ in
             self?.stepReveal()
         }
+        timer.tolerance = 0
         RunLoop.main.add(timer, forMode: .common)
         revealTimer = timer
     }
@@ -3533,7 +3539,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             saveState()
             return
         }
-        let chunk = max(3, target.count / 90)
+        let targetFrames = max(30.0, 1.5 * revealFrameRate)
+        let chunk = max(1, Int(ceil(Double(target.count) / targetFrames)))
         let nextCount = min(target.count, visibleAssistantText.count + chunk)
         visibleAssistantText = String(target.prefix(nextCount))
         conversation[idx] = ("assistant", visibleAssistantText)
