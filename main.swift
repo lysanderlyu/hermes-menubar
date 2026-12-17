@@ -687,9 +687,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var clipboardTimer: Timer?
     private var lastClipboardChangeCount = NSPasteboard.general.changeCount
     private var memoryPressureCompactImages = false
-    private let memoryTrimThresholdMB: Double = 185
-    private let memoryCompactThresholdMB: Double = 195
-    private let memoryRecoverThresholdMB: Double = 165
+    private let memoryTrimThresholdMB: Double = 400
+    private let memoryCompactThresholdMB: Double = 520
+    private let memoryRecoverThresholdMB: Double = 360
+    private var memoryTrimmed = false
     private var remoteImageLoading: Set<String> = []
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
@@ -4124,9 +4125,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let mb = currentMemoryFootprintMB()
         guard mb > 0 else { return }
         if mb > memoryTrimThresholdMB {
-            localImageCache.removeAllObjects()
-            remoteImageCache.removeAllObjects()
-            clearMessageRenderCache()
+            if !memoryTrimmed {
+                memoryTrimmed = true
+                localImageCache.removeAllObjects()
+                remoteImageCache.removeAllObjects()
+                clearMessageRenderCache()
+            }
+        } else if mb < memoryRecoverThresholdMB {
+            memoryTrimmed = false
         }
         if mb > memoryCompactThresholdMB && !memoryPressureCompactImages {
             memoryPressureCompactImages = true
