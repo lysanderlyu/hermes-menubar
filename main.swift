@@ -727,6 +727,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var sendButtonHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
     private var resizeRenderTimer: Timer?
+    private var fontRenderTimer: Timer?
+    private var transcriptStaleWhileHidden = false
     private var scrollTargetY: CGFloat = 0
     private var needsInitialScrollToBottom = true
     private var pendingScrollRestoreTarget: SessionStore?
@@ -1482,8 +1484,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if title.isEmpty && unreadCount > 0 {
             title = unreadCount > 99 ? "99+" : "\(unreadCount)"
         }
-        button.title = title
-        button.toolTip = parts.isEmpty ? "Hermes Bar" : "Hermes: " + parts.joined(separator: ", ")
+        if button.title != title {
+            button.title = title
+        }
+        let toolTip = parts.isEmpty ? "Hermes Bar" : "Hermes: " + parts.joined(separator: ", ")
+        if button.toolTip != toolTip {
+            button.toolTip = toolTip
+        }
     }
 
     private func buildPanel() {
@@ -1752,7 +1759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         savePanelFrame()
     }
 
-    private func applyFonts() {
+    private func applyFonts(renderTranscriptNow: Bool = true) {
         guard headerLabel != nil else { return }
         let regular = NSFont.systemFont(ofSize: fontSize)
         headerLabel.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -1766,7 +1773,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateInputHeight()
         updateAttachmentLabel()
         clearMessageRenderCache()
-        renderTranscript()
+        if renderTranscriptNow {
+            renderTranscript()
+        }
     }
 
     private func positionPanel() {
@@ -2233,6 +2242,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     let end = (self.inputField.stringValue as NSString).length
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
+            }
+            if self.transcriptStaleWhileHidden {
+                self.renderTranscript()
             }
             self.scrollTranscriptToBottomIfNeeded()
             self.restoreInputSource()
@@ -4027,7 +4039,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if visibleAssistantText.count >= target.count {
             conversation[idx] = ("assistant", target)
-            renderTranscript()
+            renderTranscriptForReveal()
             stopRevealTimer()
             saveState()
             return
@@ -4037,17 +4049,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let nextCount = min(target.count, visibleAssistantText.count + chunk)
         visibleAssistantText = String(target.prefix(nextCount))
         conversation[idx] = ("assistant", visibleAssistantText)
-        renderTranscript()
+        renderTranscriptForReveal()
         if visibleAssistantText == target {
             stopRevealTimer()
             saveState()
         }
     }
 
+    private func renderTranscriptForReveal() {
+        if panel?.isVisible == true {
+            renderTranscript()
+        } else {
+            transcriptStaleWhileHidden = true
+        }
+    }
+
     private func finishReveal(render: Bool = true) {
         if let idx = revealIndex, idx < conversation.count, !assistantText.isEmpty {
             conversation[idx] = ("assistant", assistantText)
-            if render { renderTranscript() }
+            if render { renderTranscriptForReveal() }
         }
         stopRevealTimer()
         revealIndex = nil
@@ -4996,6 +5016,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func renderTranscript() {
         guard !suppressUI else { return }
+        fontRenderTimer?.invalidate()
+        fontRenderTimer = nil
+        transcriptStaleWhileHidden = false
         if updateStreamingTailIfPossible() { return }
         clearStreamingPrefix()
         let plan = buildImageRenderPlan()
@@ -5208,7 +5231,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard clamped != fontSize else { return }
         fontSize = clamped
         UserDefaults.standard.set(Double(fontSize), forKey: "HermesBarFontSize")
-        applyFonts()
+        applyFonts(renderTranscriptNow: false)
+        fontRenderTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.06, repeats: false) { [weak self] _ in
+            self?.fontRenderTimer = nil
+            self?.renderTranscript()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fontRenderTimer = timer
     }
 
     private func applySyntaxHighlighting(to attr: NSMutableAttributedString, range: NSRange, language: String?, onDark: Bool = false) {
