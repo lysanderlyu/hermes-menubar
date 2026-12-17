@@ -1286,13 +1286,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var stoppedCount = 0
         var errorCount = 0
         var activeQueued = 0
+        let inWindow = (panel?.isVisible ?? false) && NSApp.isActive
         for (idx, item) in sessions.enumerated() {
             if !item.pendingApprovals.isEmpty {
                 approvalCount += 1
             } else if item.isRunning {
                 runningCount += 1
                 if idx == currentIndex { activeQueued = item.queuedRequests.count }
-            } else if item.unreadDone {
+            } else if item.unreadDone && !inWindow {
                 switch item.runState {
                 case .done: doneCount += 1
                 case .stopped: stoppedCount += 1
@@ -1608,6 +1609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             if event.keyCode == 53 {
+                // Let a sheet (e.g. Rename Tab) handle Esc itself to cancel.
+                if self?.panel.attachedSheet != nil { return event }
                 if let preview = self?.imagePreviewPanel, preview.isVisible {
                     preview.close()
                     self?.imagePreviewPanel = nil
@@ -2077,6 +2080,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             panel.makeFirstResponder(inputField)
         }
         restoreInputSource()
+        if sessions.contains(where: { $0.unreadDone }) {
+            for item in sessions { item.unreadDone = false }
+            updateSessionTabs()
+        }
+        updateUnreadBadge()
     }
 
     private func hidePanel() {
@@ -3249,7 +3257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         recordResponseDuration()
         finalizeActiveActivity(error: runState == .failed)
-        session.unreadDone = true
+        session.unreadDone = suppressUI || (panel?.isVisible != true) || !NSApp.isActive
         activeAssistantIndex = nil
         activeRequest = nil
         interruptedRequest = false
