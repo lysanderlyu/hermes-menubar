@@ -26,7 +26,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Multimedia input: attach arbitrary files; paste images/screenshots with `Cmd+V`; drag files onto the window; images are passed to Hermes as image inputs.
 - Right-click menu → `Launch at Login` toggles auto-start.
 - Default transport is the Hermes gateway API (`/v1/runs` + SSE) when `API_SERVER_KEY` is present in `~/.hermes/.env`; falls back to CLI if the gateway API is unreachable.
-- Gateway mode surfaces dangerous-command requests as an approval prompt with clickable `Approve Once` / `Approve Session` / `Approve Always` / `Deny` buttons inside the active task-activity block when the panel is open (and as an approval sheet when hidden), resolving them through `/v1/runs/{id}/approval`.
+- Gateway mode surfaces dangerous-command requests as an approval prompt with clickable `1 Approve Once` / `2 Approve Session` / `3 Approve Always` / `4 Deny` buttons inside the active task-activity block when the panel is open (and as an approval sheet when hidden), resolving them through `/v1/runs/{id}/approval`. With the input focused, you can also press `1`–`4` directly or send a message containing just that number for a quick reply.
 - When any tab is waiting for approval, the menu bar shows `Approval` (or `Approval N`) and the affected tab shows an orange `⚠` status at its tail.
 - Right-click menu → `Use Gateway API (Approvals)` toggles transport; `Auto-approve Dangerous Commands` (CLI fallback only) passes `--yolo`.
 - Single-instance guard; graceful shutdown kills the Hermes child process and cleans stale session locks; replies use a per-message render cache for long conversations.

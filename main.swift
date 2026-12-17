@@ -1529,6 +1529,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, self.panel.isVisible, !self.pendingApprovals.isEmpty,
+               self.inputField.currentEditor() != nil,
+               self.inputField.stringValue.isEmpty,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               let key = event.charactersIgnoringModifiers,
+               let number = Int(key), number >= 1, number <= 4 {
+                let choices = self.approvalChoices(for: self.pendingApprovals[0])
+                if number <= choices.count {
+                    self.respondToInlineApproval(choices[number - 1])
+                    return nil
+                }
+            }
             if event.keyCode == 53 {
                 if let preview = self?.imagePreviewPanel, preview.isVisible {
                     preview.close()
@@ -2533,6 +2545,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
 
+        if attachments.isEmpty, !pendingApprovals.isEmpty, let number = Int(text), number >= 1 {
+            let choices = approvalChoices(for: pendingApprovals[0])
+            if number <= choices.count {
+                inputField.stringValue = ""
+                session.draft = ""
+                updateInputHeight()
+                hideSuggestions()
+                respondToInlineApproval(choices[number - 1])
+                return
+            }
+        }
+
         if text.lowercased() == "/clear" && attachments.isEmpty {
             inputField.stringValue = ""
             hideSuggestions()
@@ -3070,6 +3094,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         gatewayRequest(path: "/v1/runs/\(runID)/stop", method: "POST", body: [:]) { _ in }
     }
 
+    private func approvalChoices(for event: [String: Any]) -> [String] {
+        (event["choices"] as? [String]) ?? ["once", "deny"]
+    }
+
+    private func approvalChoiceLabel(_ choice: String) -> String {
+        let labels = ["once": "Approve Once", "session": "Approve Session", "always": "Approve Always", "deny": "Deny"]
+        return labels[choice] ?? choice
+    }
+
     private func presentApproval(_ event: [String: Any]) {
         pendingApprovals.append(event)
         if panel.isVisible {
@@ -3133,9 +3166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
         alert.informativeText = info
-        let labels = ["once": "Approve Once", "session": "Approve Session", "always": "Approve Always", "deny": "Deny"]
-        for choice in choices {
-            alert.addButton(withTitle: labels[choice] ?? choice)
+        for (i, choice) in choices.enumerated() {
+            alert.addButton(withTitle: "\(i + 1). " + approvalChoiceLabel(choice))
         }
         if let denyIndex = choices.firstIndex(of: "deny"), denyIndex < alert.buttons.count {
             alert.buttons[denyIndex].keyEquivalent = "\r"
@@ -3726,7 +3758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let approval = item.pendingApprovals.first {
             let command = approval["command"] as? String ?? ""
             let description = approval["description"] as? String ?? ""
-            let choices = (approval["choices"] as? [String]) ?? ["once", "deny"]
+            let choices = approvalChoices(for: approval)
             out.append(NSAttributedString(string: "⚠ Approval required\n", attributes: [
                 .font: headerFont,
                 .foregroundColor: NSColor.systemOrange,
@@ -3747,9 +3779,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     .paragraphStyle: style
                 ]))
             }
-            let labels = ["once": "Approve Once", "session": "Approve Session", "always": "Approve Always", "deny": "Deny"]
             for (choiceIndex, choice) in choices.enumerated() {
-                let title = " " + (labels[choice] ?? choice) + " "
+                let title = " \(choiceIndex + 1) " + approvalChoiceLabel(choice) + " "
                 let start = out.length
                 out.append(NSAttributedString(string: title, attributes: [
                     .font: NSFont.systemFont(ofSize: small, weight: .semibold),
