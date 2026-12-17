@@ -62,6 +62,8 @@ struct PersistedSession: Codable {
     let customTitle: String?
     let activities: [String: [ActivityStep]]?
     let responseDurations: [String: Double]?
+    let scrollOffset: Double?
+    let scrollAtBottom: Bool?
 }
 
 struct PersistedState: Codable {
@@ -590,6 +592,8 @@ final class SessionStore {
     var activityExpanded: [Int: Bool] = [:]
     var responseStartedAt: [Int: Date] = [:]
     var responseDurations: [Int: Double] = [:]
+    var scrollOffset: CGFloat?
+    var scrollAtBottom = true
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -656,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var scrollTimer: Timer?
     private var scrollTargetY: CGFloat = 0
     private var needsInitialScrollToBottom = true
+    private var pendingScrollRestoreTarget: SessionStore?
     private var watchdogTimer: Timer?
     private var autoApproveCommands = false
     private var useGatewayMode = true
@@ -911,6 +916,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         if let idx = Int(key) { item.responseDurations[idx] = value }
                     }
                 }
+                if let offset = ps.scrollOffset { item.scrollOffset = CGFloat(offset) }
+                if let atBottom = ps.scrollAtBottom { item.scrollAtBottom = atBottom }
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
@@ -1259,6 +1266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.draft = field.stringValue
             session.pendingAttachments = attachments
         }
+        captureCurrentScrollPosition()
         let storedSessions = sessions.map { item -> PersistedSession in
             let pending = item.queuedRequests.map {
                 PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
@@ -1275,7 +1283,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path },
                                     customTitle: item.customTitle,
                                     activities: acts,
-                                    responseDurations: durations)
+                                    responseDurations: durations,
+                                    scrollOffset: item.scrollOffset.map { Double($0) },
+                                    scrollAtBottom: item.scrollAtBottom)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -2539,6 +2549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         syncActiveUIState()
         if revealTimer != nil { finishReveal() }
         stopWatchdog()
+        captureCurrentScrollPosition()
         currentIndex = index
         session.unreadDone = false
         clearMessageRenderCache()
@@ -2563,7 +2574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             default: statusLabel.stringValue = "Ready"
             }
         }
+        pendingScrollRestoreTarget = session
         renderTranscript()
+        restoreSessionScrollPosition(for: session)
         updateUnreadBadge()
         if panel.isVisible, panel.isKeyWindow, inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
@@ -4792,13 +4805,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         transcript.setBubbles(newBubbles)
         transcript.setContentBlocks(newBlocks)
-        if shouldStickToBottom {
+        if pendingScrollRestoreTarget == nil, shouldStickToBottom {
             transcript.scrollToEndOfDocument(nil)
         }
         if let scroll = transcriptScroll {
             scrollTargetY = scroll.contentView.bounds.origin.y
         }
         return true
+    }
+
+    private func captureCurrentScrollPosition() {
+        guard let scroll = transcriptScroll else { return }
+        let clip = scroll.contentView
+        let y = clip.bounds.origin.y
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
+        session.scrollOffset = y
+        session.scrollAtBottom = maxY - y <= 24
+    }
+
+    private func restoreSessionScrollPosition(for target: SessionStore, retries: Int = 3) {
+        guard sessions.indices.contains(currentIndex), sessions[currentIndex] === target else {
+            if pendingScrollRestoreTarget === target { pendingScrollRestoreTarget = nil }
+            return
+        }
+        guard let scroll = transcriptScroll, let tc = transcript.textContainer else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        transcript.layoutManager?.ensureLayout(for: tc)
+        let clip = scroll.contentView
+        let maxY = max(0, transcript.frame.height - clip.bounds.height)
+        if transcript.frame.height <= 0 || (maxY == 0 && retries > 0) {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.restoreSessionScrollPosition(for: target, retries: retries - 1)
+                }
+            } else if pendingScrollRestoreTarget === target {
+                pendingScrollRestoreTarget = nil
+            }
+            return
+        }
+        let y: CGFloat
+        if target.scrollAtBottom {
+            y = maxY
+        } else if let offset = target.scrollOffset {
+            y = min(max(0, offset), maxY)
+        } else {
+            y = maxY
+        }
+        scrollTargetY = y
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
+        if pendingScrollRestoreTarget === target { pendingScrollRestoreTarget = nil }
+        if retries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.sessions.indices.contains(self.currentIndex), self.sessions[self.currentIndex] === target else { return }
+                if abs(clip.bounds.origin.y - y) > 1 {
+                    self.scrollTargetY = y
+                    clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                    scroll.reflectScrolledClipView(clip)
+                }
+            }
+        }
     }
 
     private func renderTranscript() {
