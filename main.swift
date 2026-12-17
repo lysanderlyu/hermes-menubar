@@ -11,6 +11,11 @@ final class HermesPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+final class ApprovalPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
 struct SlashCommand: Decodable {
     let name: String
     let description: String
@@ -3408,8 +3413,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.activeApprovalAlert = nil
                 self.activeApprovalCompletion?(choice)
             }
+            sheet.makeKey()
+            DispatchQueue.main.async { [weak sheet] in
+                sheet?.makeKey()
+            }
         } else {
             sheet.center()
+            NSApp.activate(ignoringOtherApps: true)
+            sheet.makeKeyAndOrderFront(nil)
             _ = NSApp.runModal(for: sheet)
             let choice = approvalModalChoice
             approvalModalChoice = nil
@@ -3437,10 +3448,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let titleHeight: CGFloat = 18
         let height = 14 + titleHeight + 6 + infoHeight + 12 + buttonHeight + 14
 
-        let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                            styleMask: [.titled, .fullSizeContentView],
-                            backing: .buffered,
-                            defer: false)
+        let sheet = ApprovalPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                                  styleMask: [.titled, .fullSizeContentView],
+                                  backing: .buffered,
+                                  defer: false)
         sheet.title = title
         sheet.titleVisibility = .hidden
         sheet.titlebarAppearsTransparent = true
