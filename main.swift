@@ -2650,7 +2650,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     @objc private func newSession() {
-        guard !isRunning else { return }
+        if isRunning {
+            // A running tab must not block creating a new one: the run keeps going in
+            // the background. Append an empty tab and switch to it the normal way
+            // (switchToSession handles finishing the reveal and watchdog handoff).
+            guard sessions.count < 9 else {
+                statusLabel.stringValue = "Maximum 9 chats"
+                return
+            }
+            sessions.append(SessionStore())
+            switchToSession(sessions.count - 1)
+            return
+        }
         syncActiveUIState()
         if !conversation.isEmpty || !queuedRequests.isEmpty {
             if sessions.count >= 9 {
