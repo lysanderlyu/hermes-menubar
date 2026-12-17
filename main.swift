@@ -1979,8 +1979,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self?.clearTranscript()
                     return nil
                 }
-                if key == "n", self?.isRunning == false {
-                    self?.newSession()
+                if key == "n" {
+                    self?.compressCurrentSession()
                     return nil
                 }
                 if key == "t" {
@@ -3222,6 +3222,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         return history
+    }
+
+    private func compressCurrentSession() {
+        if !isNativeLocalSession() {
+            statusLabel.stringValue = "Hermes commands require a new tab"
+            return
+        }
+        if isRunning {
+            statusLabel.stringValue = "Cannot run a command while replying"
+            return
+        }
+        runNativeSlashCommand("/compress")
     }
 
     private func runNativeSlashCommand(_ text: String) {
