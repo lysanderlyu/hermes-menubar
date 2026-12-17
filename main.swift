@@ -3345,6 +3345,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private var syntaxRegexCache: [String: NSRegularExpression] = [:]
+    private var syntaxKeywordRegexCache: [String: NSRegularExpression] = [:]
+
+    private func cachedSyntaxRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = "\(options.rawValue)|\(pattern)"
+        if let cached = syntaxRegexCache[key] { return cached }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        syntaxRegexCache[key] = regex
+        return regex
+    }
+
     private let messageTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale.current
@@ -5273,7 +5284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if mask { mark(r) }
         }
         func regex(_ pattern: String, options: NSRegularExpression.Options = [], color: NSColor, group: Int = 0) {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+            guard let re = self.cachedSyntaxRegex(pattern, options: options) else { return }
             for m in re.matches(in: full, options: [], range: range) {
                 let r = m.range(at: group)
                 if r.location == NSNotFound || r.length == 0 { continue }
@@ -5329,34 +5340,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         regex(#"\b(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?)\b"#, color: numberColor)
 
-        var keywords: [String] = [
-            "if", "else", "for", "while", "return", "break", "continue", "switch", "case", "default",
-            "do", "try", "catch", "throw", "class", "struct", "enum", "func", "function", "var", "let",
-            "const", "true", "false", "nil", "null", "import", "from", "in", "as", "is", "public",
-            "private", "protected", "static", "void", "int", "float", "double", "bool", "string",
-            "new", "delete", "async", "await", "yield", "lambda", "pass", "None", "True", "False",
-            "self", "this", "super", "extends", "implements", "interface", "type", "export", "package",
-            "def", "elif", "except", "finally", "raise", "with", "assert", "global", "nonlocal",
-            "and", "or", "not", "sizeof", "typedef", "include", "define", "namespace", "using",
-            "template", "auto", "extern", "inline", "volatile", "goto", "union", "unsigned", "signed",
-            "long", "short", "char", "like", "where", "select", "insert", "update", "create", "table",
-            "join", "limit", "offset", "protocol", "extension", "guard", "defer", "mutating", "override",
-            "weak", "unowned", "some", "any", "actor", "typealias", "associatedtype", "fileprivate",
-            "internal", "open", "final", "inout", "throws", "rethrows", "repeat", "fallthrough",
-            "subscript", "required", "lazy", "indirect"
-        ]
-        if isSQL {
-            keywords += ["SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE",
-                         "JOIN", "ON", "LIMIT", "OFFSET", "GROUP", "BY", "ORDER", "AND", "OR", "NULL"]
+        let keywordKey = isSQL ? "sql" : "default"
+        let keywordRegex: NSRegularExpression?
+        if let cached = syntaxKeywordRegexCache[keywordKey] {
+            keywordRegex = cached
+        } else {
+            var keywords: [String] = [
+                "if", "else", "for", "while", "return", "break", "continue", "switch", "case", "default",
+                "do", "try", "catch", "throw", "class", "struct", "enum", "func", "function", "var", "let",
+                "const", "true", "false", "nil", "null", "import", "from", "in", "as", "is", "public",
+                "private", "protected", "static", "void", "int", "float", "double", "bool", "string",
+                "new", "delete", "async", "await", "yield", "lambda", "pass", "None", "True", "False",
+                "self", "this", "super", "extends", "implements", "interface", "type", "export", "package",
+                "def", "elif", "except", "finally", "raise", "with", "assert", "global", "nonlocal",
+                "and", "or", "not", "sizeof", "typedef", "include", "define", "namespace", "using",
+                "template", "auto", "extern", "inline", "volatile", "goto", "union", "unsigned", "signed",
+                "long", "short", "char", "like", "where", "select", "insert", "update", "create", "table",
+                "join", "limit", "offset", "protocol", "extension", "guard", "defer", "mutating", "override",
+                "weak", "unowned", "some", "any", "actor", "typealias", "associatedtype", "fileprivate",
+                "internal", "open", "final", "inout", "throws", "rethrows", "repeat", "fallthrough",
+                "subscript", "required", "lazy", "indirect"
+            ]
+            if isSQL {
+                keywords += ["SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE",
+                             "JOIN", "ON", "LIMIT", "OFFSET", "GROUP", "BY", "ORDER", "AND", "OR", "NULL"]
+            }
+            let unique = Set(keywords)
+            let pattern = #"\b(?:"# + unique.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + #")\b"#
+            keywordRegex = cachedSyntaxRegex(pattern)
+            if let keywordRegex { syntaxKeywordRegexCache[keywordKey] = keywordRegex }
         }
-        let unique = Set(keywords)
-        let pattern = #"\b(?:"# + unique.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + #")\b"#
-        regex(pattern, color: keywordColor)
+        if let keywordRegex {
+            for m in keywordRegex.matches(in: full, options: [], range: range) {
+                let r = m.range(at: 0)
+                if r.location == NSNotFound || r.length == 0 { continue }
+                paint(r, keywordColor)
+            }
+        }
     }
 
     private func extractMarkdownImages(_ text: String) -> (String, [(token: String, alt: String, target: String)]) {
         let pattern = #"!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return (text, []) }
+        guard let regex = cachedSyntaxRegex(pattern) else { return (text, []) }
         var inFence = false
         var outLines: [String] = []
         var images: [(token: String, alt: String, target: String)] = []
@@ -5884,7 +5909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let full = NSRange(location: 0, length: text.length)
         guard full.length > 0 else { return }
         let pattern = #"(?<![A-Za-z0-9_:/])file://[^\s"'<>()\[\]{}，。；、|]+|(?<![A-Za-z0-9_:/])(?:~|/)[A-Za-z0-9._@%+\-/]+"#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return }
+        guard let re = cachedSyntaxRegex(pattern) else { return }
         let knownRoots = ["/Users/", "/Volumes/", "/tmp/", "/private/", "/Applications/", "/opt/", "/usr/", "/var/", "/etc/", "/Library/", "/dev/"]
         let trailing = CharacterSet(charactersIn: ".,;:!?)]}，。；：！？、）》」』")
         var matches: [(range: NSRange, url: URL)] = []
