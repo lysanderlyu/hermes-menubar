@@ -4218,9 +4218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard change != lastClipboardChangeCount else { return }
         lastClipboardChangeCount = change
         guard change != internalPasteboardChangeCount else { return }
-        // Copies made while HermesBar itself is focused come from its own text;
-        // don't echo them back into the composer.
-        if panel.isKeyWindow { return }
+        // Ignore only text that echoes a selection inside HermesBar itself;
+        // screenshots (Cmd+Ctrl+Shift+4) and clipboard updates from other tools
+        // can arrive while the panel is still the key window.
+        if let text = pb.string(forType: .string), isInternalTextCopy(text) {
+            return
+        }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             attachFiles(urls)
             return
@@ -4233,6 +4236,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             appendClipboardText(text)
         }
+    }
+
+    private func isInternalTextCopy(_ text: String) -> Bool {
+        guard panel.isKeyWindow else { return false }
+        if let editor = inputField.currentEditor() as? NSTextView {
+            let range = editor.selectedRange()
+            if range.length > 0,
+               let selected = (editor.string as NSString?)?.substring(with: range),
+               selected == text {
+                return true
+            }
+        }
+        let range = transcript.selectedRange()
+        if range.length > 0 {
+            let ns = transcript.string as NSString
+            if range.location + range.length <= ns.length,
+               ns.substring(with: range) == text {
+                return true
+            }
+        }
+        return false
     }
 
     private func appendClipboardText(_ text: String) {
