@@ -657,6 +657,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var watchdogTimer: Timer?
     private var autoApproveCommands = false
     private var useGatewayMode = true
+    private var staleSessionTimer: Timer?
+    private let staleSessionMaxAge: TimeInterval = 7 * 24 * 60 * 60
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
     private var gatewayAPIKey = ""
     private var activeApprovalAlert: NSAlert?
@@ -797,6 +799,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         installEscapeMonitor()
         startMemoryMonitor()
         startClipboardMonitor()
+        startStaleSessionCleanup()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -2916,6 +2919,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }.resume()
+    }
+
+    private func startStaleSessionCleanup() {
+        guard staleSessionTimer == nil else { return }
+        let timer = Timer(timeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
+            self?.cleanupStaleSessions()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        staleSessionTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            self?.cleanupStaleSessions()
+        }
+    }
+
+    private func cleanupStaleSessions() {
+        guard useGatewayMode else { return }
+        let inUse = Set(sessions.compactMap { $0.sessionID })
+        fetchStaleSessionIds(offset: 0, inUse: inUse, accumulated: [])
+    }
+
+    private func fetchStaleSessionIds(offset: Int, inUse: Set<String>, accumulated: [String]) {
+        gatewayRequest(path: "/api/sessions?source=api_server&limit=200&offset=\(offset)") { [weak self] result in
+            guard let self, case .success(let obj) = result else { return }
+            let items = obj["data"] as? [[String: Any]] ?? []
+            let cutoff = Date().timeIntervalSince1970 - self.staleSessionMaxAge
+            var stale = accumulated
+            for item in items {
+                guard let id = item["id"] as? String, id.hasPrefix("hermesbar-") else { continue }
+                if inUse.contains(id) { continue }
+                let lastActive = (item["last_active"] as? NSNumber)?.doubleValue
+                    ?? (item["started_at"] as? NSNumber)?.doubleValue ?? 0
+                if lastActive > 0, lastActive < cutoff { stale.append(id) }
+            }
+            if obj["has_more"] as? Bool == true, !items.isEmpty, offset < 5000 {
+                self.fetchStaleSessionIds(offset: offset + items.count, inUse: inUse, accumulated: stale)
+                return
+            }
+            for id in stale {
+                self.gatewayRequest(path: "/api/sessions/\(id)", method: "DELETE") { _ in }
+            }
+        }
     }
 
     private func buildGatewayMigrationHistory() -> [[String: String]] {
