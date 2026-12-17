@@ -28,9 +28,5 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>HermesBar uses the microphone for voice input.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>HermesBar transcribes your voice into the message input.</string>
 </dict>
 </plist>

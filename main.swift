@@ -3,8 +3,6 @@ import Carbon
 import UserNotifications
 import ServiceManagement
 import UniformTypeIdentifiers
-import Speech
-import AVFoundation
 import ImageIO
 import SQLite3
 
@@ -604,13 +602,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputField: NSTextField!
     private var sendButton: NSButton!
     private var attachButton: NSButton!
-    private var voiceButton: NSButton!
-    private var speechRecognizer: SFSpeechRecognizer?
-    private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var speechTask: SFSpeechRecognitionTask?
-    private var speechAudioEngine: AVAudioEngine?
-    private var voiceBaseText = ""
-    private var isVoiceListening = false
     private var stateSaveTimer: Timer?
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
@@ -1547,12 +1538,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachButton.toolTip = "Attach files"
         attachButton.setButtonType(.momentaryPushIn)
 
-        voiceButton = NSButton(image: NSImage(systemSymbolName: "mic", accessibilityDescription: "Voice input") ?? NSImage(), target: self, action: #selector(toggleVoiceInput))
-        voiceButton.bezelStyle = .rounded
-        voiceButton.toolTip = "Voice input"
-        voiceButton.setButtonType(.momentaryPushIn)
-        voiceButton.contentTintColor = .secondaryLabelColor
-        updateVoiceButton()
 
         inputField = NSTextField()
         inputField.placeholderString = "Message Hermes…"
@@ -1572,7 +1557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sendButton.keyEquivalent = "\r"
         sendButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let inputStack = NSStackView(views: [attachButton, inputField, voiceButton, sendButton])
+        let inputStack = NSStackView(views: [attachButton, inputField, sendButton])
         inputStack.orientation = .horizontal
         inputStack.alignment = .centerY
         inputStack.spacing = 6
@@ -1754,12 +1739,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                self?.panel.isKeyWindow == true,
                self?.isRunning == true {
                 self?.interruptCurrentRequest()
-                return nil
-            }
-            if event.modifierFlags.contains(.control),
-               event.charactersIgnoringModifiers?.lowercased() == "t",
-               self?.panel.isKeyWindow == true {
-                self?.toggleVoiceInput()
                 return nil
             }
             if event.modifierFlags.contains(.option),
@@ -2217,7 +2196,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func hidePanel() {
-        if isVoiceListening { stopVoiceInput() }
         saveCurrentInputSource()
         panel.orderOut(nil)
         inputSourceToRestore = nil
@@ -2229,7 +2207,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if isVoiceListening { stopVoiceInput() }
         if panel.isVisible { saveCurrentInputSource() }
         if isRunning {
             interruptedRequest = true
@@ -2429,7 +2406,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     @objc private func clearTranscript() {
         guard !isRunning else { return }
-        if isVoiceListening { stopVoiceInput() }
         conversation.removeAll()
         messageAttachments.removeAll()
         clearMessageRenderCache()
@@ -2455,7 +2431,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     @objc private func newSession() {
-        if isVoiceListening { stopVoiceInput() }
         guard !isRunning else { return }
         syncActiveUIState()
         if !conversation.isEmpty || !queuedRequests.isEmpty {
@@ -2508,7 +2483,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Cannot close a running tab"
             return
         }
-        if isVoiceListening { stopVoiceInput() }
         syncActiveUIState()
         if revealTimer != nil { finishReveal() }
         stopWatchdog()
@@ -2545,7 +2519,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func switchToSession(_ index: Int) {
         guard index >= 0, index < sessions.count, index != currentIndex else { return }
-        if isVoiceListening { stopVoiceInput() }
         syncActiveUIState()
         if revealTimer != nil { finishReveal() }
         stopWatchdog()
@@ -2694,159 +2667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.makeFirstResponder(inputField)
     }
 
-    private func updateVoiceButton() {
-        guard voiceButton != nil else { return }
-        let name = isVoiceListening ? "mic.fill" : "mic"
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        voiceButton.image = NSImage(systemSymbolName: name, accessibilityDescription: "Voice input")?.withSymbolConfiguration(config) ?? voiceButton.image
-        voiceButton.contentTintColor = isVoiceListening ? .systemRed : .secondaryLabelColor
-        voiceButton.toolTip = isVoiceListening ? "Stop voice input" : "Voice input"
-    }
-
-    private func applyVoiceTranscript(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let sep = voiceBaseText.isEmpty || voiceBaseText.hasSuffix(" ") || voiceBaseText.hasSuffix("\n") ? "" : " "
-        let combined = voiceBaseText + sep + trimmed
-        if inputField.stringValue != combined {
-            inputField.stringValue = combined
-            session.draft = combined
-            updateInputHeight()
-            updateSuggestions()
-            scheduleStateSave()
-            if let editor = inputField.currentEditor() {
-                editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
-            }
-        }
-    }
-
-    @objc private func toggleVoiceInput() {
-        if isVoiceListening {
-            stopVoiceInput()
-        } else {
-            startVoiceInput()
-        }
-    }
-
-    private func startVoiceInput() {
-        if isVoiceListening { return }
-        switch SFSpeechRecognizer.authorizationStatus() {
-        case .authorized:
-            break
-        case .notDetermined:
-            SFSpeechRecognizer.requestAuthorization { [weak self] status in
-                DispatchQueue.main.async {
-                    if status == .authorized {
-                        self?.startVoiceInput()
-                    } else {
-                        self?.statusLabel.stringValue = "Speech recognition not authorized"
-                    }
-                }
-            }
-            return
-        default:
-            statusLabel.stringValue = "Speech recognition not authorized"
-            return
-        }
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
-            break
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                DispatchQueue.main.async {
-                    if granted {
-                        self?.startVoiceInput()
-                    } else {
-                        self?.statusLabel.stringValue = "Microphone not authorized"
-                    }
-                }
-            }
-            return
-        default:
-            statusLabel.stringValue = "Microphone not authorized"
-            return
-        }
-        let locale = Locale(identifier: "zh-CN")
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            statusLabel.stringValue = "Speech recognizer unavailable"
-            return
-        }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.taskHint = .dictation
-        if #available(macOS 13.0, *) {
-            request.addsPunctuation = true
-        }
-        speechRecognizer = recognizer
-        speechRequest = request
-        voiceBaseText = inputField.stringValue
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            speechRequest = nil
-            speechRecognizer = nil
-            statusLabel.stringValue = "No microphone input"
-            return
-        }
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
-            request?.append(buffer)
-        }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            speechRequest = nil
-            speechRecognizer = nil
-            statusLabel.stringValue = "Microphone unavailable"
-            return
-        }
-        speechAudioEngine = engine
-        isVoiceListening = true
-        updateVoiceButton()
-        statusLabel.stringValue = "Listening…"
-        panel.makeFirstResponder(inputField)
-        speechTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            DispatchQueue.main.async {
-                guard let self, self.isVoiceListening else { return }
-                if let result {
-                    self.applyVoiceTranscript(result.bestTranscription.formattedString)
-                    if result.isFinal {
-                        self.stopVoiceInput()
-                    }
-                }
-                if let error {
-                    self.stopVoiceInput(message: "Voice input failed: \(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
-    private func stopVoiceInput(message: String? = nil) {
-        guard isVoiceListening || speechAudioEngine != nil || speechTask != nil else {
-            if let message { statusLabel.stringValue = message }
-            return
-        }
-        isVoiceListening = false
-        speechAudioEngine?.stop()
-        speechAudioEngine?.inputNode.removeTap(onBus: 0)
-        speechAudioEngine = nil
-        speechRequest?.endAudio()
-        speechRequest = nil
-        speechTask?.cancel()
-        speechTask = nil
-        speechRecognizer = nil
-        updateVoiceButton()
-        if let message {
-            statusLabel.stringValue = message
-        } else {
-            updateQueueStatus()
-        }
-    }
-
     @objc private func sendMessage() {
-        if isVoiceListening { stopVoiceInput() }
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
 

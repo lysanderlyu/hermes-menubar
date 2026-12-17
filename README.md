@@ -44,7 +44,6 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - While the panel is visible, a 0.25-second pasteboard monitor handles copied content even when HermesBar is not the focused app: copied files attach as file URLs, copied images save as `pasted-*.png` attachments, and copied plain text is appended directly to the composer input. Opening the panel snapshots the current pasteboard so pre-existing clipboard content is not attached, and HermesBar's own Copy actions are ignored.
 - A manually renamed tab's title is sent as the conversation topic on every request (`instructions` for Gateway API, `HERMES_EPHEMERAL_SYSTEM_PROMPT` for CLI), so Hermes prioritizes skills and tools matching that tab topic (e.g. a tab named `notes` prioritizes notes/knowledge-base skills).
 - Streaming text reveal is paced at the active display's refresh rate (`maximumFramesPerSecond`, e.g. 60Hz / 120Hz / 144Hz) with the reveal duration kept around 1.5s.
-- Voice input: click the microphone button in the composer or press `Ctrl+T` (toggles start/stop) to dictate into the message box; first use asks for microphone and Speech Recognition permission.
 - `Ctrl+C` interrupts the current reply (queued messages continue).
 
 ## Requirements
