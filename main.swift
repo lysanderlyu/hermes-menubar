@@ -1665,7 +1665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                let key = event.charactersIgnoringModifiers,
                let number = Int(key), number >= 1, number <= alert.buttons.count {
-                let addedIndex = alert.buttons.count - number
+                let addedIndex = number - 1
                 if addedIndex >= 0, addedIndex < alert.buttons.count {
                     alert.buttons[addedIndex].performClick(nil)
                     return nil
@@ -3379,13 +3379,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
         alert.informativeText = info
-        // NSAlert lays out buttons right-to-left in the order they are added, so add
-        // them reversed to display choices left-to-right in `choices` order.
-        for (visualIndex, choice) in choices.enumerated().reversed() {
+        // NSAlert stacks buttons vertically in add order; add in choices order so
+        // numbers ascend 1,2,3,4 from top to bottom.
+        for (visualIndex, choice) in choices.enumerated() {
             alert.addButton(withTitle: "\(visualIndex + 1). " + approvalChoiceLabel(choice))
         }
-        let denyVisualIndex = choices.firstIndex(of: "deny")
-        let denyAddedIndex = denyVisualIndex.map { choices.count - 1 - $0 }
+        let denyAddedIndex = choices.firstIndex(of: "deny")
         if let idx = denyAddedIndex, idx >= 0, idx < alert.buttons.count {
             alert.buttons[idx].keyEquivalent = "\r"
         }
@@ -3398,8 +3397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if self.closingApproval { return }
             self.activeApprovalAlert = nil
             let addedIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-            let visualIndex = choices.count - 1 - addedIndex
-            let choice = (visualIndex >= 0 && visualIndex < choices.count) ? choices[visualIndex] : "deny"
+            let choice = (addedIndex >= 0 && addedIndex < choices.count) ? choices[addedIndex] : "deny"
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) { self.showNextApproval() }
         }
