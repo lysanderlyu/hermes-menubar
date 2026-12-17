@@ -922,23 +922,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func tabTitle(for item: SessionStore, index: Int) -> String {
+        var base = "Chat"
         if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             let compact = custom.replacingOccurrences(of: "\n", with: " ")
-            var title = compact.count > 16 ? String(compact.prefix(15)) + "…" : compact
-            if item.isRunning { title += "  •" }
-            else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
-            return title
-        }
-        var title = "Chat \(index + 1)"
-        if let first = item.conversation.first(where: {
+            base = compact.count > 16 ? String(compact.prefix(15)) + "…" : compact
+        } else if let first = item.conversation.first(where: {
             $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) {
             var snippet = first.1.replacingOccurrences(of: "\n", with: " ")
             while snippet.contains("  ") { snippet = snippet.replacingOccurrences(of: "  ", with: " ") }
             snippet = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
             if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
-            if !snippet.isEmpty { title = "\(index + 1)  \(snippet)" }
+            if !snippet.isEmpty { base = snippet }
         }
+        var title = "\(index + 1)  \(base)"
+        if item.isRunning { title += "  •" }
+        else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
         return title
     }
 
