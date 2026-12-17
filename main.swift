@@ -716,6 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var usageBalance: String?
     private var usageTodayCalls = 0
     private var usageTodayCost = 0.0
+    private var usageTodaySpend: String?
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
     private var slashCommands: [SlashCommand] = []
@@ -4102,7 +4103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard let self else { return }
                 self.usageTodayCalls = today.calls
                 self.usageTodayCost = today.cost
-                if let balance { self.usageBalance = balance }
+                if let balance {
+                    self.usageBalance = balance.display
+                    self.updateTodaySpend(balance)
+                }
                 self.updateUsageLabel()
             }
         }
@@ -4112,9 +4116,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard usageLabel != nil else { return }
         var parts = ["DeepSeek"]
         parts.append("Balance " + (usageBalance ?? "—"))
-        let cost = String(format: "$%.2f", usageTodayCost)
-        parts.append("Today \(cost) · \(usageTodayCalls) calls")
+        if let spend = usageTodaySpend {
+            parts.append("Today \(spend)")
+        } else {
+            let cost = String(format: "$%.2f", usageTodayCost)
+            parts.append("Today \(cost)")
+        }
+        parts.append("\(usageTodayCalls) calls")
         usageLabel.stringValue = parts.joined(separator: "  ·  ")
+    }
+
+    private func updateTodaySpend(_ balance: (display: String, amount: Double, currency: String)) {
+        let defaults = UserDefaults.standard
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let today = fmt.string(from: Date())
+        let savedDay = defaults.string(forKey: "HermesBarUsageBalanceDay")
+        let savedCur = defaults.string(forKey: "HermesBarUsageCurrency")
+        let symbol = balance.currency == "CNY" ? "¥" : (balance.currency == "USD" ? "$" : balance.currency + " ")
+        if savedDay != today || savedCur != balance.currency {
+            defaults.set(today, forKey: "HermesBarUsageBalanceDay")
+            defaults.set(balance.amount, forKey: "HermesBarUsageBalanceStart")
+            defaults.set(balance.currency, forKey: "HermesBarUsageCurrency")
+            usageTodaySpend = symbol + "0.00"
+            return
+        }
+        let start = defaults.double(forKey: "HermesBarUsageBalanceStart")
+        let spend = max(0, start - balance.amount)
+        usageTodaySpend = symbol + String(format: "%.2f", spend)
     }
 
     private static func todayDeepSeekUsage() -> (calls: Int, cost: Double) {
@@ -4136,7 +4165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return (calls, cost)
     }
 
-    private static func fetchDeepSeekBalance() -> String? {
+    private static func fetchDeepSeekBalance() -> (display: String, amount: Double, currency: String)? {
         let envURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/.env")
         guard let raw = try? String(contentsOf: envURL, encoding: .utf8) else { return nil }
         var apiKey: String?
@@ -4153,16 +4182,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         req.timeoutInterval = 8
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let sem = DispatchSemaphore(value: 0)
-        var result: String?
+        var result: (display: String, amount: Double, currency: String)?
         URLSession.shared.dataTask(with: req) { data, _, _ in
             defer { sem.signal() }
             guard let data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let infos = obj["balance_infos"] as? [[String: Any]],
                   let first = infos.first,
-                  let total = first["total_balance"] as? String else { return }
+                  let total = first["total_balance"] as? String,
+                  let amount = Double(total) else { return }
             let cur = (first["currency"] as? String) ?? "CNY"
-            result = cur == "CNY" ? "¥\(total)" : "\(total) \(cur)"
+            let display = cur == "CNY" ? "¥\(total)" : "\(total) \(cur)"
+            result = (display, amount, cur)
         }.resume()
         sem.wait()
         return result
