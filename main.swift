@@ -59,6 +59,7 @@ struct PersistedSession: Codable {
     let pendingAttachments: [String]?
     let customTitle: String?
     let activities: [String: [ActivityStep]]?
+    let responseDurations: [String: Double]?
 }
 
 struct PersistedState: Codable {
@@ -577,6 +578,8 @@ final class SessionStore {
     var unreadDone = false
     var activities: [Int: [ActivityStep]] = [:]
     var activityExpanded: [Int: Bool] = [:]
+    var responseStartedAt: [Int: Date] = [:]
+    var responseDurations: [Int: Double] = [:]
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -795,6 +798,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if let acts = ps.activities {
                     for (key, value) in acts {
                         if let idx = Int(key) { item.activities[idx] = value }
+                    }
+                }
+                if let durations = ps.responseDurations {
+                    for (key, value) in durations {
+                        if let idx = Int(key) { item.responseDurations[idx] = value }
                     }
                 }
                 return item
@@ -1053,6 +1061,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             item.activities[idx] = steps
         }
+        item.responseDurations = item.responseDurations.filter {
+            $0.key >= 0 && $0.key < item.conversation.count
+        }
         let draft = item.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty, let last = item.conversation.last, last.0 == "user",
            last.1.trimmingCharacters(in: .whitespacesAndNewlines) == draft {
@@ -1139,6 +1150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             let map = Dictionary(uniqueKeysWithValues: item.messageAttachments.map { (String($0.key), $0.value) })
             let acts = item.activities.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.activities.map { (String($0.key), $0.value) })
+            let durations = item.responseDurations.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.responseDurations.map { (String($0.key), $0.value) })
             return PersistedSession(sessionID: item.sessionID,
                                     conversation: item.conversation.map { [$0.0, $0.1] },
                                     draft: item.draft,
@@ -1146,7 +1158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     attachmentMap: map.isEmpty ? nil : map,
                                     pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path },
                                     customTitle: item.customTitle,
-                                    activities: acts)
+                                    activities: acts,
+                                    responseDurations: durations)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -2585,6 +2598,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let idx = activeAssistantIndex {
             session.activities[idx] = []
             session.activityExpanded.removeValue(forKey: idx)
+            session.responseStartedAt[idx] = Date()
+            session.responseDurations.removeValue(forKey: idx)
             messageRenderCache.removeValue(forKey: idx)
         }
         renderTranscript()
@@ -2965,6 +2980,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         refreshActivityUI(messageIndex: idx)
     }
 
+    private func recordResponseDuration() {
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        if let start = session.responseStartedAt.removeValue(forKey: idx) {
+            session.responseDurations[idx] = max(0, Date().timeIntervalSince(start))
+            messageRenderCache.removeValue(forKey: idx)
+        }
+    }
+
+    private func formatElapsed(_ seconds: Double) -> String {
+        if seconds < 60 {
+            return String(format: "%.1fs", seconds)
+        }
+        let total = Int(seconds.rounded())
+        return String(format: "%dm %02ds", total / 60, total % 60)
+    }
+
     private func finalizeActiveActivity(error: Bool) {
         guard let idx = activeAssistantIndex, idx < conversation.count else { return }
         guard var steps = session.activities[idx], !steps.isEmpty else { return }
@@ -3017,6 +3048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             runState = status
             notifyReplyIfNeeded(force: suppressUI)
         }
+        recordResponseDuration()
         finalizeActiveActivity(error: runState == .failed)
         session.unreadDone = true
         activeAssistantIndex = nil
@@ -3274,6 +3306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.runState = .done
                 }
 
+                self.recordResponseDuration()
                 self.finalizeActiveActivity(error: self.runState == .failed)
                 self.session.unreadDone = true
                 self.process = nil
@@ -3907,11 +3940,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         }
                     }
                 } else {
-                    block.append(NSAttributedString(string: label + "\n", attributes: [
+                    let labelLine = NSMutableAttributedString(string: label, attributes: [
+                        .font: labelFont,
+                        .foregroundColor: labelColor,
+                        .paragraphStyle: style
+                    ])
+                    if let elapsed = session.responseDurations[index] {
+                        labelLine.append(NSAttributedString(string: "  ·  Total " + formatElapsed(elapsed), attributes: [
+                            .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
+                            .foregroundColor: NSColor.secondaryLabelColor,
+                            .paragraphStyle: style
+                        ]))
+                    }
+                    labelLine.append(NSAttributedString(string: "\n", attributes: [
                         .font: labelFont,
                         .foregroundColor: labelColor,
                         .paragraphStyle: style
                     ]))
+                    block.append(labelLine)
                     let activity = activityAttributedString(for: index, item: session, bodyFont: bodyFont, baseStyle: style)
                     if let activity = activity {
                         block.append(activity)
