@@ -672,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var activeApprovalButtons: [NSButton] = []
     private var activeApprovalChoices: [String] = []
     private var approvalModalChoice: String?
+    private var approvalPreviousApp: NSRunningApplication?
     private var closingApproval = false
     private let localImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -3378,6 +3379,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let generation = event["execution_generation"]
         let approvalSession = session
 
+        if approvalPreviousApp == nil,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           !front.isTerminated {
+            approvalPreviousApp = front
+        }
         let alert = NSAlert()
         alert.messageText = sessions.count > 1
             ? "Approval Required · Chat \(currentIndex + 1)"
@@ -3433,12 +3440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if self.activeApprovalAlert == nil {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeApprovalAlert == nil else { return }
-                        if self.panel.isVisible {
-                            self.panel.makeKeyAndOrderFront(nil)
-                            self.panel.makeFirstResponder(self.inputField)
-                        } else if let recent = self.lastOtherApp, !recent.isTerminated {
-                            recent.activate(options: [])
-                        }
+                        self.restoreApprovalFocus()
                     }
                 }
             }
@@ -3474,8 +3476,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func restoreApprovalFocus() {
+        if let prev = approvalPreviousApp, !prev.isTerminated {
+            approvalPreviousApp = nil
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.processIdentifier {
+                return
+            }
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: prev)
+                prev.activate(options: [])
+            } else {
+                prev.activate(options: [.activateIgnoringOtherApps])
+            }
+        } else {
+            approvalPreviousApp = nil
+            if panel.isVisible {
+                panel.makeKeyAndOrderFront(nil)
+                panel.makeFirstResponder(inputField)
+            }
+        }
+    }
+
     private func closeActiveApproval() {
         pendingApprovals.removeAll()
+        approvalPreviousApp = nil
         updateSessionTabs()
         updateUnreadBadge()
         guard let alert = activeApprovalAlert else { return }
