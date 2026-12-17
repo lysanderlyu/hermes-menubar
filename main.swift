@@ -718,6 +718,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var usageTodayCalls = 0
     private var usageTodayCost = 0.0
     private var usageTodaySpend: String?
+    private var contextTokensBySession: [String: Int] = [:]
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
     private var slashCommands: [SlashCommand] = []
@@ -786,6 +787,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadGatewayConfig()
         loadSlashCommands()
         loadState()
+        if let saved = UserDefaults.standard.dictionary(forKey: "HermesBarContextTokens") {
+            for (k, v) in saved {
+                if let n = v as? NSNumber { contextTokensBySession[k] = n.intValue }
+            }
+        }
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let appIcon = NSImage(contentsOfFile: iconPath) {
             NSApp.applicationIconImage = appIcon
@@ -3241,6 +3247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         case "approval.responded":
             if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "run.completed":
+            recordContextTokens(from: event)
             if let output = event["output"] as? String, !output.isEmpty {
                 assistantText = output
                 updateAssistantMessage()
@@ -4138,7 +4145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func refreshCurrentTabTokens() {
         guard tokenLabel != nil else { return }
         guard let sid = session.sessionID else {
-            tokenLabel.stringValue = "Tokens 0"
+            tokenLabel.stringValue = "Tok 0 · Ctx —"
             tokenLabel.toolTip = nil
             return
         }
@@ -4161,12 +4168,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         if stmt != nil { sqlite3_finalize(stmt) }
-        let total = inputTokens + outputTokens + cacheRead + cacheWrite
-        tokenLabel.stringValue = "Tokens " + AppDelegate.compactTokenCount(total)
+        let ioTotal = inputTokens + outputTokens
+        let ctx = contextTokensBySession[sid]
+        tokenLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal) + " · Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
         func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-        tokenLabel.toolTip = "Input \(fmt(inputTokens)) · Output \(fmt(outputTokens)) · Cache read \(fmt(cacheRead)) · Cache write \(fmt(cacheWrite)) · \(fmt(calls)) calls"
+        var tip = "Input \(fmt(inputTokens)) · Output \(fmt(outputTokens)) · Cache read \(fmt(cacheRead)) · Cache write \(fmt(cacheWrite)) · \(fmt(calls)) calls"
+        if let ctx { tip += " · Context \(fmt(ctx)) prompt tokens" }
+        tokenLabel.toolTip = tip
+    }
+
+    private func recordContextTokens(from event: [String: Any]) {
+        guard let usage = event["usage"] as? [String: Any],
+              let prompt = usage["input_tokens"] as? NSNumber,
+              prompt.intValue > 0,
+              let sid = session.sessionID else { return }
+        contextTokensBySession[sid] = prompt.intValue
+        UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
+        refreshCurrentTabTokens()
     }
 
     private static func compactTokenCount(_ n: Int) -> String {
