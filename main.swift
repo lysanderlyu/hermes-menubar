@@ -412,6 +412,12 @@ final class ClickableTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         prepareGeometryCache()
+        // Finish layout before measuring bubbles: with non-contiguous layout the
+        // trailing line may not be laid out yet when draw() runs, so a bubble can
+        // be measured one line short and cached that way for the rest of the render.
+        if let lm = layoutManager, let tc = textContainer {
+            lm.ensureLayout(for: tc)
+        }
         let visible = visibleCharacterRange(for: dirtyRect)
         drawBubbles(in: visible)
         drawContentBlocks(in: visible)
