@@ -226,10 +226,17 @@ struct ContentBlockRange {
 let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
 let hermesContentBlockLinkAttribute = NSAttributedString.Key("HermesContentBlockLink")
 
+var internalPasteboardChangeCount = -1
+
+func markInternalPasteboardWrite(_ pb: NSPasteboard = .general) {
+    internalPasteboardChangeCount = pb.changeCount
+}
+
 func copyURLPathToPasteboard(_ url: URL) {
     let pb = NSPasteboard.general
     pb.clearContents()
     pb.setString(url.standardizedFileURL.path, forType: .string)
+    markInternalPasteboardWrite(pb)
 }
 
 func copyURLFileToPasteboard(_ url: URL) {
@@ -238,6 +245,7 @@ func copyURLFileToPasteboard(_ url: URL) {
     if !pb.writeObjects([url as NSURL]) {
         pb.setString(url.standardizedFileURL.path, forType: .string)
     }
+    markInternalPasteboardWrite(pb)
 }
 
 final class TabButton: NSButton {
@@ -677,6 +685,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var messageRenderCacheWeights: [Int: Int] = [:]
     private let localImageCacheMaxMessageChars = 2_000
     private var memoryTimer: Timer?
+    private var clipboardTimer: Timer?
+    private var lastClipboardChangeCount = NSPasteboard.general.changeCount
     private var memoryPressureCompactImages = false
     private let memoryTrimThresholdMB: Double = 185
     private let memoryCompactThresholdMB: Double = 195
@@ -767,6 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         registerHotKey()
         installEscapeMonitor()
         startMemoryMonitor()
+        startClipboardMonitor()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1865,6 +1876,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showPanel() {
+        lastClipboardChangeCount = NSPasteboard.general.changeCount
         if unreadCount != 0 {
             unreadCount = 0
         }
@@ -2385,6 +2397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(last.1, forType: .string)
+        markInternalPasteboardWrite(pb)
         statusLabel.stringValue = "Copied last reply"
     }
 
@@ -3713,6 +3726,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         guard result == KERN_SUCCESS else { return 0 }
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+
+    private func startClipboardMonitor() {
+        guard clipboardTimer == nil else { return }
+        lastClipboardChangeCount = NSPasteboard.general.changeCount
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.checkClipboardForAttachments()
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        clipboardTimer = timer
+    }
+
+    private func checkClipboardForAttachments() {
+        guard panel != nil, panel.isVisible else { return }
+        let pb = NSPasteboard.general
+        let change = pb.changeCount
+        guard change != lastClipboardChangeCount else { return }
+        lastClipboardChangeCount = change
+        guard change != internalPasteboardChangeCount else { return }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            attachFiles(urls)
+            return
+        }
+        if let imageURL = saveClipboardImage() {
+            attachFiles([imageURL])
+            return
+        }
+        if let text = pb.string(forType: .string), !text.isEmpty, let textURL = saveClipboardText(text) {
+            attachFiles([textURL])
+        }
+    }
+
+    private func saveClipboardText(_ text: String) -> URL? {
+        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("pasted-\(UUID().uuidString.prefix(8)).txt")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     private func startMemoryMonitor() {
