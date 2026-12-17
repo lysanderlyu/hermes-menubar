@@ -707,6 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var visibleAssistantText: String { get { session.visibleAssistantText } set { session.visibleAssistantText = newValue } }
     private var revealTimer: Timer? { get { session.revealTimer } set { session.revealTimer = newValue } }
     private var revealIndex: Int? { get { session.revealIndex } set { session.revealIndex = newValue } }
+    private var activityRenderTimer: Timer?
     private var activeRunID: String? { get { session.activeRunID } set { session.activeRunID = newValue } }
     private var gatewaySession: URLSession? { get { session.gatewaySession } set { session.gatewaySession = newValue } }
     private var gatewaySSEDelegate: GatewaySSEDelegate? { get { session.gatewaySSEDelegate } set { session.gatewaySSEDelegate = newValue } }
@@ -2669,6 +2670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard index >= 0, index < sessions.count, index != currentIndex else { return }
         syncActiveUIState()
         if revealTimer != nil { finishReveal(render: false) }
+        activityRenderTimer?.invalidate()
+        activityRenderTimer = nil
         stopWatchdog()
         captureCurrentScrollPosition()
         currentIndex = index
@@ -3255,9 +3258,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func refreshActivityUI(messageIndex: Int) {
         removeCachedMessage(messageIndex)
-        if !suppressUI {
-            renderTranscript()
+        guard !suppressUI else { return }
+        // Reasoning/tool events can arrive in rapid bursts; coalesce activity
+        // updates into one render instead of saturating the main thread.
+        guard activityRenderTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.08, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.activityRenderTimer = nil
+            self.renderTranscript()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        activityRenderTimer = timer
     }
 
     private func activityDetail(from input: Any?) -> String? {
@@ -3456,6 +3467,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeRequest = nil
         interruptedRequest = false
         if revealTimer != nil { finishReveal() }
+        activityRenderTimer?.invalidate()
+        activityRenderTimer = nil
         saveState()
         renderTranscript()
         updateUnreadBadge()
