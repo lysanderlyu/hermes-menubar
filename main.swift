@@ -1812,6 +1812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
+            let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
+            menu.addItem(restartItem)
             menu.addItem(makeMenuItem("Quit HermesBar", #selector(quitApp), "q"))
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
@@ -1908,6 +1910,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
     @objc private func quitApp() { NSApp.terminate(nil) }
+
+    @objc private func restartApp() {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let bundle = Bundle.main.bundlePath
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"\(bundle)\""]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
 
     @objc private func chooseIcon() {
         let open = NSOpenPanel()
