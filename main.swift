@@ -663,10 +663,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private let staleSessionMaxAge: TimeInterval = 7 * 24 * 60 * 60
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
     private var gatewayAPIKey = ""
-    private var activeApprovalAlert: NSWindow?
+    private var activeApprovalAlert: NSAlert?
     private var activeApprovalButtons: [NSButton] = []
     private var activeApprovalChoices: [String] = []
-    private var activeApprovalCompletion: ((String) -> Void)?
     private var approvalModalChoice: String?
     private var closingApproval = false
     private let localImageCache: NSCache<NSString, NSImage> = {
@@ -3373,6 +3372,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
         let generation = event["execution_generation"]
         let approvalSession = session
+
+        let alert = NSAlert()
+        alert.messageText = sessions.count > 1
+            ? "Approval Required · Chat \(currentIndex + 1)"
+            : "Approval Required"
         var info = ""
         if !command.isEmpty { info += command }
         if !description.isEmpty {
@@ -3380,21 +3384,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             info += description
         }
         if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
-        let title = sessions.count > 1
-            ? "Approval Required · Chat \(currentIndex + 1)"
-            : "Approval Required"
+        alert.informativeText = info
 
-        activeApprovalButtons = []
-        let sheet = makeApprovalSheet(title: title, info: info, choices: choices)
-        activeApprovalAlert = sheet
+        // Keep the native alert look but place our own horizontal button row in
+        // the accessory view; the built-in button is hidden to collapse its row.
+        alert.addButton(withTitle: "OK")
+        alert.buttons[0].isHidden = true
+        alert.buttons[0].keyEquivalent = ""
+        let buttonStack = NSStackView()
+        buttonStack.orientation = .horizontal
+        buttonStack.spacing = 8
+        buttonStack.distribution = .fillEqually
+        var buttons: [NSButton] = []
+        for (index, choice) in choices.enumerated() {
+            let button = NSButton(title: "\(index + 1). " + approvalChoiceLabel(choice), target: self,
+                                  action: #selector(approvalAlertButtonClicked(_:)))
+            button.bezelStyle = .rounded
+            button.font = NSFont.systemFont(ofSize: 12)
+            button.tag = index
+            button.keyEquivalent = choice == "deny" ? "\r" : ""
+            buttonStack.addArrangedSubview(button)
+            buttons.append(button)
+        }
+        buttonStack.frame = NSRect(x: 0, y: 0, width: 532, height: 28)
+        alert.accessoryView = buttonStack
+
+        activeApprovalAlert = alert
+        activeApprovalButtons = buttons
         activeApprovalChoices = choices
         approvalModalChoice = nil
 
         let finish: (String) -> Void = { [weak self] choice in
             guard let self, !self.closingApproval else { return }
             self.activeApprovalAlert = nil
-            self.activeApprovalCompletion = nil
             self.activeApprovalButtons = []
+            self.activeApprovalChoices = []
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) {
                 self.showNextApproval()
@@ -3403,109 +3427,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
-        activeApprovalCompletion = finish
 
         if panel.isVisible {
-            panel.beginSheet(sheet) { [weak self] _ in
-                guard let self, self.activeApprovalAlert === sheet else { return }
+            alert.beginSheetModal(for: panel) { [weak self] _ in
+                guard let self, self.activeApprovalAlert === alert else { return }
                 let choice = self.approvalModalChoice ?? "deny"
                 self.approvalModalChoice = nil
-                self.activeApprovalAlert = nil
-                self.activeApprovalCompletion?(choice)
-            }
-            sheet.makeKey()
-            DispatchQueue.main.async { [weak sheet] in
-                sheet?.makeKey()
+                finish(choice)
             }
         } else {
-            sheet.center()
             NSApp.activate(ignoringOtherApps: true)
-            sheet.makeKeyAndOrderFront(nil)
-            _ = NSApp.runModal(for: sheet)
-            let choice = approvalModalChoice
+            _ = alert.runModal()
+            guard activeApprovalAlert === alert else { return }
+            let choice = approvalModalChoice ?? "deny"
             approvalModalChoice = nil
-            sheet.orderOut(nil)
-            if activeApprovalAlert === sheet { activeApprovalAlert = nil }
-            if let choice {
-                activeApprovalCompletion?(choice)
-            }
+            finish(choice)
         }
     }
 
-    private func makeApprovalSheet(title: String, info: String, choices: [String]) -> NSPanel {
-        let width: CGFloat = 560
-        let padding: CGFloat = 18
-        let buttonHeight: CGFloat = 28
-        let displayInfo = info.count > 600 ? String(info.prefix(600)) + "…" : info
-        let infoFont = NSFont.systemFont(ofSize: 12)
-        let maxInfoWidth = width - padding * 2
-        let infoRect = (displayInfo as NSString).boundingRect(
-            with: NSSize(width: maxInfoWidth, height: 1000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: infoFont]
-        )
-        let infoHeight = min(64, max(16, ceil(infoRect.height)))
-        let titleHeight: CGFloat = 18
-        let height = 14 + titleHeight + 6 + infoHeight + 12 + buttonHeight + 14
-
-        let sheet = ApprovalPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                                  styleMask: [.titled, .fullSizeContentView],
-                                  backing: .buffered,
-                                  defer: false)
-        sheet.title = title
-        sheet.titleVisibility = .hidden
-        sheet.titlebarAppearsTransparent = true
-        sheet.isMovableByWindowBackground = true
-        sheet.isReleasedWhenClosed = false
-        sheet.backgroundColor = .windowBackgroundColor
-        sheet.standardWindowButton(.closeButton)?.isHidden = true
-        sheet.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        sheet.standardWindowButton(.zoomButton)?.isHidden = true
-
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        sheet.contentView = content
-
-        let titleLabel = NSTextField(labelWithString: "\u{26A0} " + title)
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = NSColor.systemOrange
-        titleLabel.frame = NSRect(x: padding, y: height - 14 - titleHeight, width: maxInfoWidth, height: titleHeight)
-        content.addSubview(titleLabel)
-
-        let infoLabel = NSTextField(wrappingLabelWithString: displayInfo)
-        infoLabel.font = infoFont
-        infoLabel.textColor = .labelColor
-        infoLabel.maximumNumberOfLines = 4
-        infoLabel.lineBreakMode = .byTruncatingTail
-        infoLabel.frame = NSRect(x: padding, y: 14 + buttonHeight + 12, width: maxInfoWidth, height: infoHeight)
-        content.addSubview(infoLabel)
-
-        let gap: CGFloat = 8
-        let buttonWidth = floor((maxInfoWidth - gap * CGFloat(max(0, choices.count - 1))) / CGFloat(max(1, choices.count)))
-        for (index, choice) in choices.enumerated() {
-            let button = NSButton(title: "\(index + 1). " + approvalChoiceLabel(choice), target: self,
-                                  action: #selector(approvalDialogButtonClicked(_:)))
-            button.bezelStyle = .rounded
-            button.font = NSFont.systemFont(ofSize: 12)
-            button.tag = index
-            button.frame = NSRect(x: padding + CGFloat(index) * (buttonWidth + gap), y: 14,
-                                  width: buttonWidth, height: buttonHeight)
-            button.keyEquivalent = choice == "deny" ? "\r" : ""
-            content.addSubview(button)
-            activeApprovalButtons.append(button)
-        }
-        return sheet
-    }
-
-    @objc private func approvalDialogButtonClicked(_ sender: NSButton) {
-        guard let window = activeApprovalAlert else { return }
+    @objc private func approvalAlertButtonClicked(_ sender: NSButton) {
+        guard let alert = activeApprovalAlert else { return }
         let index = sender.tag
         guard index >= 0, index < activeApprovalChoices.count else { return }
-        let choice = activeApprovalChoices[index]
-        approvalModalChoice = choice
+        approvalModalChoice = activeApprovalChoices[index]
+        let window = alert.window
         if let parent = window.sheetParent {
-            parent.endSheet(window)
+            parent.endSheet(window, returnCode: .alertFirstButtonReturn)
         } else {
-            NSApp.stopModal()
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
         }
     }
 
@@ -3513,12 +3462,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pendingApprovals.removeAll()
         updateSessionTabs()
         updateUnreadBadge()
-        guard let window = activeApprovalAlert else { return }
+        guard let alert = activeApprovalAlert else { return }
         activeApprovalAlert = nil
-        activeApprovalCompletion = nil
         activeApprovalButtons = []
+        activeApprovalChoices = []
         approvalModalChoice = nil
         closingApproval = true
+        let window = alert.window
         if let parent = window.sheetParent {
             parent.endSheet(window)
         } else {
