@@ -945,15 +945,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
             if !snippet.isEmpty { base = snippet }
         }
-        var title = "\(index + 1)  \(base)"
-        if item.isRunning { title += "  •" }
-        else if item.unreadDone { title += item.runState == .failed || item.runState == .stopped ? "  !" : "  ✓" }
-        return title
+        return "\(index + 1)  \(base)"
     }
 
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
         if !item.pendingApprovals.isEmpty { return ("⚠", .systemOrange) }
         if item.isRunning { return ("●", .systemBlue) }
+        guard item.unreadDone else { return ("", .clear) }
         switch item.runState {
         case .done: return ("✓", .systemGreen)
         case .stopped: return ("■", .systemOrange)
