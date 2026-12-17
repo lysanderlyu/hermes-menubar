@@ -726,6 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputHeight: NSLayoutConstraint!
     private var sendButtonHeight: NSLayoutConstraint!
     private var scrollTimer: Timer?
+    private var resizeRenderTimer: Timer?
     private var scrollTargetY: CGFloat = 0
     private var needsInitialScrollToBottom = true
     private var pendingScrollRestoreTarget: SessionStore?
@@ -1088,15 +1089,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateSessionTabs() {
         guard !suppressUI, tabStack != nil else { return }
-        for view in tabStack.arrangedSubviews {
-            tabStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
+        let existing = tabStack.arrangedSubviews.compactMap { $0 as? TabButton }
         for (idx, item) in sessions.enumerated() {
-            let title = tabTitle(for: item, index: idx)
-            let button = TabButton(frame: .zero)
-            button.target = self
-            button.action = #selector(tabButtonClicked(_:))
+            let button: TabButton
+            if idx < existing.count {
+                button = existing[idx]
+            } else {
+                button = TabButton(frame: .zero)
+                button.target = self
+                button.action = #selector(tabButtonClicked(_:))
+                button.isBordered = false
+                button.wantsLayer = true
+                button.layer?.cornerRadius = 6
+                button.translatesAutoresizingMaskIntoConstraints = false
+                button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                tabStack.addArrangedSubview(button)
+            }
             button.onRename = { [weak self] in self?.renameSession(at: idx) }
             button.onBeginDrag = { [weak self, weak button] in
                 guard let self, let button else { return }
@@ -1108,13 +1118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.onEndDrag = { [weak self] point in
                 self?.endTabDrag(at: point)
             }
-            button.isBordered = false
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
             button.layer?.backgroundColor = (idx == currentIndex
                 ? NSColor.controlAccentColor.withAlphaComponent(0.22)
                 : NSColor.clear).cgColor
-            button.titleLabel.stringValue = title
+            button.titleLabel.stringValue = tabTitle(for: item, index: idx)
             button.titleLabel.font = NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular)
             button.titleLabel.textColor = idx == currentIndex ? .labelColor : .secondaryLabelColor
             let status = tabStatus(for: item)
@@ -1122,11 +1129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.statusLabel.textColor = status.1
             button.tag = idx
             button.toolTip = item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab"
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            tabStack.addArrangedSubview(button)
+        }
+        if existing.count > sessions.count {
+            for view in existing[sessions.count...] {
+                tabStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
         }
         if addTabButton != nil {
             addTabButton.isHidden = sessions.count >= 9
@@ -1731,7 +1739,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func windowDidResize(_ notification: Notification) {
         savePanelFrame()
-        renderTranscript()
+        resizeRenderTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in
+            self?.resizeRenderTimer = nil
+            self?.renderTranscript()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        resizeRenderTimer = timer
     }
 
     func windowDidMove(_ notification: Notification) {
