@@ -360,6 +360,10 @@ final class ClickableTextView: NSTextView {
 
     private var bubbles: [ChatBubbleRange] = []
     private var contentBlocks: [ContentBlockRange] = []
+    private var bubbleRectCache: [Int: (range: NSRange, rect: NSRect)] = [:]
+    private var blockRectCache: [Int: (range: NSRange, rect: NSRect)] = [:]
+    private var cachedGeometryWidth: CGFloat = -1
+    private var cachedGeometryOrigin: NSPoint = .zero
 
     func setBubbles(_ bubbles: [ChatBubbleRange]) {
         self.bubbles = bubbles
@@ -371,9 +375,36 @@ final class ClickableTextView: NSTextView {
         needsDisplay = true
     }
 
+    func invalidateGeometryCaches() {
+        bubbleRectCache.removeAll()
+        blockRectCache.removeAll()
+        cachedGeometryWidth = -1
+    }
+
+    private func prepareGeometryCache() {
+        let origin = textContainerOrigin
+        if abs(bounds.width - cachedGeometryWidth) > 0.5 || origin != cachedGeometryOrigin {
+            bubbleRectCache.removeAll()
+            blockRectCache.removeAll()
+            cachedGeometryWidth = bounds.width
+            cachedGeometryOrigin = origin
+        }
+    }
+
+    private func visibleCharacterRange(for dirtyRect: NSRect) -> NSRange? {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else { return nil }
+        let containerRect = dirtyRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+            .insetBy(dx: -60, dy: -60)
+        let glyphRange = lm.glyphRange(forBoundingRect: containerRect, in: tc)
+        guard glyphRange.length > 0 else { return nil }
+        return lm.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        drawBubbles()
-        drawContentBlocks()
+        prepareGeometryCache()
+        let visible = visibleCharacterRange(for: dirtyRect)
+        drawBubbles(in: visible)
+        drawContentBlocks(in: visible)
         super.draw(dirtyRect)
     }
 
@@ -415,24 +446,41 @@ final class ClickableTextView: NSTextView {
         return rect
     }
 
-    private func drawContentBlocks() {
+    private func cachedBubbleRect(for bubble: ChatBubbleRange, index: Int, layoutManager lm: NSLayoutManager) -> NSRect? {
+        if let cached = bubbleRectCache[index], cached.range == bubble.range { return cached.rect }
+        guard let rect = bubbleRect(for: bubble, layoutManager: lm) else {
+            bubbleRectCache.removeValue(forKey: index)
+            return nil
+        }
+        bubbleRectCache[index] = (bubble.range, rect)
+        return rect
+    }
+
+    private func drawContentBlocks(in visible: NSRange?) {
         guard !contentBlocks.isEmpty, let lm = layoutManager, let storage = textStorage else { return }
         let origin = textContainerOrigin
-        for block in contentBlocks {
+        for (index, block) in contentBlocks.enumerated() {
             let range = block.range
             guard range.length > 0, range.location >= 0, range.location + range.length <= storage.length else { continue }
-            let used = usedRect(forCharacterRange: range, layoutManager: lm)
-            guard !used.isNull else { continue }
-            var rect = used.insetBy(dx: -7, dy: -4)
-            rect.origin.x += origin.x
-            rect.origin.y += origin.y
-            // Stretch horizontally to the enclosing bubble's inner width so the card
-            // lines up with the bubble instead of hugging the longest preview line.
-            if let host = bubbles.first(where: { NSLocationInRange(range.location, $0.range) }),
-               let hostRect = bubbleRect(for: host, layoutManager: lm) {
-                let inset: CGFloat = 4
-                rect.origin.x = hostRect.minX + inset
-                rect.size.width = max(0, hostRect.width - inset * 2)
+            if let visible, NSIntersectionRange(range, visible).length == 0 { continue }
+            var rect: NSRect
+            if let cached = blockRectCache[index], cached.range == range {
+                rect = cached.rect
+            } else {
+                let used = usedRect(forCharacterRange: range, layoutManager: lm)
+                guard !used.isNull else { continue }
+                rect = used.insetBy(dx: -7, dy: -4)
+                rect.origin.x += origin.x
+                rect.origin.y += origin.y
+                // Stretch horizontally to the enclosing bubble's inner width so the card
+                // lines up with the bubble instead of hugging the longest preview line.
+                if let hostIndex = bubbles.firstIndex(where: { NSLocationInRange(range.location, $0.range) }),
+                   let hostRect = cachedBubbleRect(for: bubbles[hostIndex], index: hostIndex, layoutManager: lm) {
+                    let inset: CGFloat = 4
+                    rect.origin.x = hostRect.minX + inset
+                    rect.size.width = max(0, hostRect.width - inset * 2)
+                }
+                blockRectCache[index] = (range, rect)
             }
             let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
             if block.isUser {
@@ -445,10 +493,11 @@ final class ClickableTextView: NSTextView {
         }
     }
 
-    private func drawBubbles() {
+    private func drawBubbles(in visible: NSRange?) {
         guard !bubbles.isEmpty, let lm = layoutManager else { return }
-        for bubble in bubbles {
-            guard let rect = bubbleRect(for: bubble, layoutManager: lm) else { continue }
+        for (index, bubble) in bubbles.enumerated() {
+            if let visible, NSIntersectionRange(bubble.range, visible).length == 0 { continue }
+            guard let rect = cachedBubbleRect(for: bubble, index: index, layoutManager: lm) else { continue }
             let color: NSColor
             if bubble.isUser {
                 color = NSColor.controlAccentColor.withAlphaComponent(0.78)
@@ -2593,7 +2642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func switchToSession(_ index: Int) {
         guard index >= 0, index < sessions.count, index != currentIndex else { return }
         syncActiveUIState()
-        if revealTimer != nil { finishReveal() }
+        if revealTimer != nil { finishReveal(render: false) }
         stopWatchdog()
         captureCurrentScrollPosition()
         currentIndex = index
@@ -3981,10 +4030,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    private func finishReveal() {
+    private func finishReveal(render: Bool = true) {
         if let idx = revealIndex, idx < conversation.count, !assistantText.isEmpty {
             conversation[idx] = ("assistant", assistantText)
-            renderTranscript()
+            if render { renderTranscript() }
         }
         stopRevealTimer()
         revealIndex = nil
@@ -5125,6 +5174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return maxY - clip.bounds.origin.y <= 24
         }()
         transcript.textStorage?.setAttributedString(out)
+        transcript.invalidateGeometryCaches()
         transcript.setBubbles(bubbles)
         transcript.setContentBlocks(contentBlocks)
         if shouldStickToBottom {
