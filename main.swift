@@ -576,10 +576,14 @@ final class ClickableTextView: NSTextView {
                         return
                     }
                 }
-                if let link = attrs[hermesContentBlockLinkAttribute] as? URL,
-                   let d = delegate as? AppDelegate,
-                   d.textView(self, clickedOnLink: link, at: idx) {
-                    return
+                if let link = attrs[hermesContentBlockLinkAttribute] as? URL {
+                    // A fast second click (clickCount 2) must not toggle the same block back:
+                    // expansion/collapse toggles twice and re-renders mid-layout, scrambling bubbles.
+                    guard event.clickCount <= 1 else { return }
+                    if let d = delegate as? AppDelegate,
+                       d.textView(self, clickedOnLink: link, at: idx) {
+                        return
+                    }
                 }
             }
         }
@@ -800,6 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
     private var gatewayAPIKey = ""
     private var activeApprovalAlert: NSAlert?
+    private var lastActivityToggle: (index: Int, time: TimeInterval)?
     private var activeApprovalButtons: [NSButton] = []
     private var activeApprovalChoices: [String] = []
     private var approvalModalChoice: String?
@@ -3929,10 +3934,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func toggleActivity(at index: Int) {
         guard index >= 0, index < conversation.count else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastActivityToggle, last.index == index, now - last.time < 0.35 { return }
+        lastActivityToggle = (index, now)
         let expanded = isActivityExpanded(index, item: session)
         session.activityExpanded[index] = !expanded
         removeCachedMessage(index)
         renderTranscript()
+        if let tc = transcript.textContainer {
+            transcript.layoutManager?.ensureLayout(for: tc)
+        }
+        transcript.needsDisplay = true
+        updateSessionTabs()
+        scheduleStateSave()
     }
 
     private func finishGatewayRun(status: RunState, message: String) {
