@@ -552,6 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString, contentBlocks: [NSRange])] = [:]
 
     private var tabStack: NSStackView!
+    private var addTabButton: NSButton!
     private var slashCommands: [SlashCommand] = []
     private var filteredCommands: [SlashCommand] = []
     private var suggestionsScroll: NSScrollView!
@@ -776,27 +777,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .font: NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular),
                 .foregroundColor: idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
             ])
+            button.cell?.lineBreakMode = .byTruncatingTail
             button.tag = idx
             button.toolTip = item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab"
             button.translatesAutoresizingMaskIntoConstraints = false
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
+            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             tabStack.addArrangedSubview(button)
         }
-        if sessions.count < 9 {
-            let plus = NSButton(title: "+", target: self, action: #selector(newSession))
-            plus.isBordered = false
-            plus.wantsLayer = true
-            plus.layer?.cornerRadius = 6
-            plus.attributedTitle = NSAttributedString(string: "+", attributes: [
-                .font: NSFont.systemFont(ofSize: 14, weight: .medium),
-                .foregroundColor: NSColor.secondaryLabelColor
-            ])
-            plus.toolTip = "New chat"
-            plus.translatesAutoresizingMaskIntoConstraints = false
-            plus.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            plus.widthAnchor.constraint(equalToConstant: 26).isActive = true
-            tabStack.addArrangedSubview(plus)
+        if addTabButton != nil {
+            addTabButton.isHidden = sessions.count >= 9
         }
     }
 
@@ -871,6 +862,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         item.messageAttachments = item.messageAttachments.filter {
             $0.key >= 0 && $0.key < item.conversation.count
+        }
+        let draft = item.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty, let last = item.conversation.last, last.0 == "user",
+           last.1.trimmingCharacters(in: .whitespacesAndNewlines) == draft {
+            item.draft = ""
         }
     }
 
@@ -1115,8 +1111,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabStack = NSStackView()
         tabStack.orientation = .horizontal
         tabStack.alignment = .centerY
+        tabStack.distribution = .fillEqually
         tabStack.spacing = 4
         tabStack.translatesAutoresizingMaskIntoConstraints = false
+        tabStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tabStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        addTabButton = NSButton(title: "+", target: self, action: #selector(newSession))
+        addTabButton.isBordered = false
+        addTabButton.wantsLayer = true
+        addTabButton.layer?.cornerRadius = 6
+        addTabButton.attributedTitle = NSAttributedString(string: "+", attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .medium),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ])
+        addTabButton.toolTip = "New chat"
+        addTabButton.translatesAutoresizingMaskIntoConstraints = false
+        addTabButton.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        addTabButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        addTabButton.setContentHuggingPriority(.required, for: .horizontal)
+        addTabButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+
 
         transcript = ClickableTextView()
         transcript.delegate = self
@@ -1209,6 +1225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputStack.translatesAutoresizingMaskIntoConstraints = false
 
         background.addSubview(tabStack)
+        background.addSubview(addTabButton)
         background.addSubview(headerStack)
         background.addSubview(scroll)
         background.addSubview(suggestionsScroll)
@@ -1218,8 +1235,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         NSLayoutConstraint.activate([
             tabStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 34),
             tabStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            tabStack.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -14),
+            tabStack.trailingAnchor.constraint(equalTo: addTabButton.leadingAnchor, constant: -4),
             tabStack.heightAnchor.constraint(equalToConstant: 26),
+            addTabButton.centerYAnchor.constraint(equalTo: tabStack.centerYAnchor),
+            addTabButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
 
             headerStack.topAnchor.constraint(equalTo: tabStack.bottomAnchor, constant: 4),
             headerStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
@@ -2339,14 +2358,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if !attachmentPaths.isEmpty {
             messageAttachments[userIndex] = attachmentPaths
         }
-        saveState()
-        renderTranscript()
-        updateSessionTabs()
         inputField.stringValue = ""
+        session.draft = ""
         updateInputHeight()
         attachments.removeAll()
         updateAttachmentLabel()
         hideSuggestions()
+        saveState()
+        renderTranscript()
+        updateSessionTabs()
 
         if isRunning {
             queuedRequests.append(request)
