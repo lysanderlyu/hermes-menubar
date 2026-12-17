@@ -5711,6 +5711,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         session.scrollAtBottom = maxY - y <= 24
     }
 
+    private func syncTranscriptFrameHeight() {
+        guard let scroll = transcriptScroll, let tc = transcript.textContainer else { return }
+        let lm = transcript.layoutManager
+        lm?.ensureLayout(for: tc)
+        let inset = transcript.textContainerInset.height * 2
+        let usedHeight = (lm?.usedRect(for: tc).height ?? 0) + inset
+        guard usedHeight > 1 else { return }
+        let targetHeight = max(usedHeight, scroll.contentView.bounds.height)
+        if abs(transcript.frame.height - targetHeight) > 1 {
+            var frame = transcript.frame
+            frame.size.height = targetHeight
+            transcript.frame = frame
+        }
+    }
+
     private func restoreSessionScrollPosition(for target: SessionStore, retries: Int = 3) {
         guard sessions.indices.contains(currentIndex), sessions[currentIndex] === target else {
             if pendingScrollRestoreTarget === target { pendingScrollRestoreTarget = nil }
@@ -5961,11 +5976,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         transcript.invalidateGeometryCaches()
         transcript.setBubbles(bubbles)
         transcript.setContentBlocks(contentBlocks)
-        if shouldStickToBottom {
-            transcript.scrollToEndOfDocument(nil)
-        }
+        syncTranscriptFrameHeight()
         if let scroll = transcriptScroll {
-            scrollTargetY = scroll.contentView.bounds.origin.y
+            let clip = scroll.contentView
+            let maxY = max(0, transcript.frame.height - clip.bounds.height)
+            let y: CGFloat
+            if shouldStickToBottom {
+                y = maxY
+            } else {
+                y = min(max(0, clip.bounds.origin.y), maxY)
+            }
+            if abs(clip.bounds.origin.y - y) > 0.5 || shouldStickToBottom {
+                scrollTargetY = y
+                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
+            scrollTargetY = clip.bounds.origin.y
         }
         storeStreamingPrefixIfPossible(bubbles: bubbles, contentBlocks: contentBlocks, usableWidth: usableWidth)
     }
