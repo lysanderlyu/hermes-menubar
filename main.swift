@@ -839,6 +839,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private var customIconURL: URL { appSupportDirectory.appendingPathComponent("icon.png") }
+    private var mediaDirectoryURL: URL {
+        if let custom = UserDefaults.standard.string(forKey: "HermesBarMediaDirectory"),
+           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let dir = URL(fileURLWithPath: custom, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
     private var stateURL: URL { appSupportDirectory.appendingPathComponent("state.json") }
 
     private func savePanelFrame() {
@@ -1804,6 +1815,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             menu.addItem(makeMenuItem(panel.isVisible ? "Hide" : "Show", #selector(toggleFromMenu)))
             menu.addItem(makeMenuItem("Choose Icon…", #selector(chooseIcon)))
             menu.addItem(makeMenuItem("Reset Icon", #selector(resetIcon)))
+            menu.addItem(makeMenuItem("Set Media Storage…", #selector(chooseMediaDirectory)))
+            menu.addItem(makeMenuItem("Reset Media Storage", #selector(resetMediaDirectory)))
             let loginItem = makeMenuItem("Launch at Login", #selector(toggleLaunchAtLogin))
             loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
             menu.addItem(loginItem)
@@ -1944,6 +1957,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func resetIcon() {
         try? FileManager.default.removeItem(at: customIconURL)
         applyStatusIcon()
+    }
+
+    @objc private func chooseMediaDirectory() {
+        let open = NSOpenPanel()
+        open.canChooseFiles = false
+        open.canChooseDirectories = true
+        open.canCreateDirectories = true
+        open.allowsMultipleSelection = false
+        open.message = "Choose a folder for HermesBar media cache"
+        open.prompt = "Choose"
+        if open.runModal() == .OK, let url = open.url {
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            UserDefaults.standard.set(url.path, forKey: "HermesBarMediaDirectory")
+        }
+    }
+
+    @objc private func resetMediaDirectory() {
+        UserDefaults.standard.removeObject(forKey: "HermesBarMediaDirectory")
     }
 
     private func saveIcon(from url: URL) {
@@ -2531,8 +2562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             pngData = rep.representation(using: .png, properties: [:])
         }
         guard let data = pngData else { return nil }
-        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = mediaDirectoryURL
         let url = dir.appendingPathComponent("pasted-\(UUID().uuidString.prefix(8)).png")
         do {
             try data.write(to: url, options: .atomic)
@@ -2543,7 +2573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func pruneOldPastedMedia() {
-        let dir = appSupportDirectory.appendingPathComponent("media", isDirectory: true)
+        let dir = mediaDirectoryURL
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: [.contentModificationDateKey]
