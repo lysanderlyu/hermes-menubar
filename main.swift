@@ -3425,8 +3425,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) {
                 self.showNextApproval()
-                if self.pendingApprovals.isEmpty, self.panel.isVisible, self.panel.isKeyWindow, self.inputField.currentEditor() == nil {
-                    self.panel.makeFirstResponder(self.inputField)
+                if self.activeApprovalAlert == nil {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.activeApprovalAlert == nil else { return }
+                        if self.panel.isVisible {
+                            self.panel.makeKeyAndOrderFront(nil)
+                            self.panel.makeFirstResponder(self.inputField)
+                        } else if let recent = self.lastOtherApp, !recent.isTerminated {
+                            recent.activate(options: [])
+                        }
+                    }
                 }
             }
         }
