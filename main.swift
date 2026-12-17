@@ -3930,22 +3930,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             attachFiles([imageURL])
             return
         }
-        if let text = pb.string(forType: .string),
-           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            appendClipboardText(text)
-        }
-    }
-
-    private func appendClipboardText(_ text: String) {
-        let combined = inputField.stringValue + text
-        inputField.stringValue = combined
-        session.draft = combined
-        updateInputHeight()
-        updateSuggestions()
-        scheduleStateSave()
-        if let editor = inputField.currentEditor(), !isComposingInline {
-            editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
-        }
     }
 
     private func startUsageMonitor() {
