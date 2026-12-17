@@ -3035,9 +3035,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func presentApproval(_ event: [String: Any]) {
         pendingApprovals.append(event)
-        if activeApprovalAlert == nil {
+        if panel.isVisible {
+            if let idx = activeAssistantIndex {
+                messageRenderCache.removeValue(forKey: idx)
+            }
+            renderTranscript()
+            if !suppressUI {
+                statusLabel.stringValue = "Approval required"
+            }
+        } else if activeApprovalAlert == nil {
             showNextApproval()
         }
+    }
+
+    private func respondToInlineApproval(_ choice: String) {
+        guard !pendingApprovals.isEmpty else { return }
+        let event = pendingApprovals.removeFirst()
+        let runID = activeRunID ?? (event["run_id"] as? String ?? "")
+        let requestID = (event["request_id"] as? String) ?? (event["prompt_id"] as? String)
+        let generation = event["execution_generation"]
+        if !runID.isEmpty {
+            sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
+        }
+        if !suppressUI {
+            statusLabel.stringValue = choice == "deny" ? "Denied" : "Approved"
+        }
+        if let idx = activeAssistantIndex {
+            messageRenderCache.removeValue(forKey: idx)
+        }
+        renderTranscript()
     }
 
     private func showNextApproval() {
@@ -3616,7 +3642,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                            bodyFont: NSFont, baseStyle: NSParagraphStyle) -> NSMutableAttributedString? {
         let steps = item.activities[index] ?? []
         let active = item.isRunning && item.activeAssistantIndex == index
-        if steps.isEmpty && !active { return nil }
+        let hasApproval = !item.pendingApprovals.isEmpty
+        if steps.isEmpty && !active && !hasApproval { return nil }
         let expanded = isActivityExpanded(index, item: item)
         let style = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
         style.paragraphSpacing = 1
@@ -3651,6 +3678,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .foregroundColor: NSColor.secondaryLabelColor,
             .paragraphStyle: style
         ]))
+        var approvalLinks: [(NSRange, URL)] = []
+        if let approval = item.pendingApprovals.first {
+            let command = approval["command"] as? String ?? ""
+            let description = approval["description"] as? String ?? ""
+            let choices = (approval["choices"] as? [String]) ?? ["once", "deny"]
+            out.append(NSAttributedString(string: "⚠ Approval required\n", attributes: [
+                .font: headerFont,
+                .foregroundColor: NSColor.systemOrange,
+                .paragraphStyle: style
+            ]))
+            let monoSmall = NSFont.monospacedSystemFont(ofSize: small, weight: .regular)
+            if !command.isEmpty {
+                out.append(NSAttributedString(string: compactActivityText(command, limit: 240) + "\n", attributes: [
+                    .font: monoSmall,
+                    .foregroundColor: NSColor.labelColor,
+                    .paragraphStyle: style
+                ]))
+            }
+            if !description.isEmpty {
+                out.append(NSAttributedString(string: compactActivityText(description, limit: 240) + "\n", attributes: [
+                    .font: bodySmall,
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: style
+                ]))
+            }
+            let labels = ["once": "Approve Once", "session": "Approve Session", "always": "Approve Always", "deny": "Deny"]
+            for (choiceIndex, choice) in choices.enumerated() {
+                let title = " " + (labels[choice] ?? choice) + " "
+                let start = out.length
+                out.append(NSAttributedString(string: title, attributes: [
+                    .font: NSFont.systemFont(ofSize: small, weight: .semibold),
+                    .foregroundColor: NSColor.labelColor,
+                    .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.22),
+                    .paragraphStyle: style
+                ]))
+                let range = NSRange(location: start, length: out.length - start)
+                if let url = URL(string: "hermesbar-approval://choice/\(choice)") {
+                    approvalLinks.append((range, url))
+                }
+                if choiceIndex < choices.count - 1 {
+                    out.append(NSAttributedString(string: "  ", attributes: [.font: bodySmall, .paragraphStyle: style]))
+                }
+            }
+            out.append(NSAttributedString(string: "\n", attributes: [.font: bodySmall, .paragraphStyle: style]))
+        }
         if expanded {
             for step in steps {
                 let icon: String
@@ -3703,6 +3775,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         out.addAttribute(hermesContentBlockAttribute, value: true, range: full)
         if let link = URL(string: "hermesbar-activity://toggle/\(index)") {
             out.addAttribute(hermesContentBlockLinkAttribute, value: link, range: full)
+        }
+        for (range, url) in approvalLinks {
+            out.addAttribute(hermesContentBlockLinkAttribute, value: url, range: range)
         }
         return out
     }
@@ -4524,6 +4599,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let idx = Int(url.lastPathComponent) {
                 toggleActivity(at: idx)
             }
+            return true
+        }
+        if url.scheme?.lowercased() == "hermesbar-approval" {
+            respondToInlineApproval(url.lastPathComponent)
             return true
         }
         if url.isFileURL {
