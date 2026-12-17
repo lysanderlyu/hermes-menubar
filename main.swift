@@ -655,19 +655,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var closingApproval = false
     private let localImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 32
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 12
         return cache
     }()
     private let remoteImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 32
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 12
         return cache
     }()
     private var currentMessageCacheImages = true
+    private var currentMessageImageBudget = 0
+    private var currentImageRenderPlan: [Int: Int] = [:]
+    private var lastImageRenderPlan: [Int: Int] = [:]
+    private let imageRenderWindowMessages = 40
+    private let imageRenderMaxTotal = 8
+    private let imageRenderMaxPerMessage = 4
     private let messageRenderCacheMaxWeight = 12_000
+    private let messageRenderCacheMaxTotalWeight = 80_000
+    private var messageRenderCacheWeights: [Int: Int] = [:]
     private let localImageCacheMaxMessageChars = 2_000
+    private var memoryTimer: Timer?
+    private var memoryPressureCompactImages = false
+    private let memoryTrimThresholdMB: Double = 185
+    private let memoryCompactThresholdMB: Double = 195
+    private let memoryRecoverThresholdMB: Double = 165
     private var remoteImageLoading: Set<String> = []
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
@@ -753,6 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         registerHotKey()
         installEscapeMonitor()
+        startMemoryMonitor()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1531,7 +1545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateInputHeight()
         updateAttachmentLabel()
-        messageRenderCache.removeAll()
+        clearMessageRenderCache()
         renderTranscript()
     }
 
@@ -2152,7 +2166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if isVoiceListening { stopVoiceInput() }
         conversation.removeAll()
         messageAttachments.removeAll()
-        messageRenderCache.removeAll()
+        clearMessageRenderCache()
         activeAssistantIndex = nil
         stopRevealTimer()
         revealIndex = nil
@@ -2188,12 +2202,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             sessions.append(SessionStore())
             currentIndex = sessions.count - 1
             session.unreadDone = false
-            messageRenderCache.removeAll()
+            clearMessageRenderCache()
         } else {
             sessionID = nil
             conversation.removeAll()
             messageAttachments.removeAll()
-            messageRenderCache.removeAll()
+            clearMessageRenderCache()
             stopRevealTimer()
             revealIndex = nil
             visibleAssistantText = ""
@@ -2235,7 +2249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sessions.remove(at: currentIndex)
         currentIndex = min(currentIndex, sessions.count - 1)
         session.unreadDone = false
-        messageRenderCache.removeAll()
+        clearMessageRenderCache()
         hideSuggestions()
         inputField.stringValue = session.draft
         updateInputHeight()
@@ -2271,7 +2285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         stopWatchdog()
         currentIndex = index
         session.unreadDone = false
-        messageRenderCache.removeAll()
+        clearMessageRenderCache()
         hideSuggestions()
         inputField.stringValue = session.draft
         updateInputHeight()
@@ -2646,7 +2660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.activityExpanded.removeValue(forKey: idx)
             session.responseStartedAt[idx] = Date()
             session.responseDurations.removeValue(forKey: idx)
-            messageRenderCache.removeValue(forKey: idx)
+            removeCachedMessage(idx)
         }
         renderTranscript()
         setRunning(true)
@@ -2952,7 +2966,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func refreshActivityUI(messageIndex: Int) {
-        messageRenderCache.removeValue(forKey: messageIndex)
+        removeCachedMessage(messageIndex)
         if !suppressUI {
             renderTranscript()
         }
@@ -3039,7 +3053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let idx = activeAssistantIndex, idx < conversation.count else { return }
         if let start = session.responseStartedAt.removeValue(forKey: idx) {
             session.responseDurations[idx] = max(0, Date().timeIntervalSince(start))
-            messageRenderCache.removeValue(forKey: idx)
+            removeCachedMessage(idx)
         }
     }
 
@@ -3059,7 +3073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if error { steps[i].isError = true }
         }
         session.activities[idx] = steps
-        messageRenderCache.removeValue(forKey: idx)
+        removeCachedMessage(idx)
     }
 
     private func isActivityExpanded(_ index: Int, item: SessionStore) -> Bool {
@@ -3071,7 +3085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard index >= 0, index < conversation.count else { return }
         let expanded = isActivityExpanded(index, item: session)
         session.activityExpanded[index] = !expanded
-        messageRenderCache.removeValue(forKey: index)
+        removeCachedMessage(index)
         renderTranscript()
     }
 
@@ -3138,7 +3152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pendingApprovals.append(event)
         if panel.isVisible {
             if let idx = activeAssistantIndex {
-                messageRenderCache.removeValue(forKey: idx)
+                removeCachedMessage(idx)
             }
             renderTranscript()
             if !suppressUI {
@@ -3164,7 +3178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = choice == "deny" ? "Denied" : "Approved"
         }
         if let idx = activeAssistantIndex {
-            messageRenderCache.removeValue(forKey: idx)
+            removeCachedMessage(idx)
         }
         renderTranscript()
         updateSessionTabs()
@@ -3689,6 +3703,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return ["png", "jpg", "jpeg", "webp", "heic", "gif", "bmp", "tiff"].contains(ext)
     }
 
+    private func currentMemoryFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result: kern_return_t = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+
+    private func startMemoryMonitor() {
+        guard memoryTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkMemoryUsage()
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        memoryTimer = timer
+    }
+
+    private func checkMemoryUsage() {
+        let mb = currentMemoryFootprintMB()
+        guard mb > 0 else { return }
+        if mb > memoryTrimThresholdMB {
+            localImageCache.removeAllObjects()
+            remoteImageCache.removeAllObjects()
+            clearMessageRenderCache()
+        }
+        if mb > memoryCompactThresholdMB && !memoryPressureCompactImages {
+            memoryPressureCompactImages = true
+            localImageCache.removeAllObjects()
+            remoteImageCache.removeAllObjects()
+            clearMessageRenderCache()
+            clearStreamingPrefix()
+            lastImageRenderPlan = [:]
+            currentImageRenderPlan = [:]
+            renderTranscript()
+            return
+        }
+        if memoryPressureCompactImages && mb < memoryRecoverThresholdMB {
+            memoryPressureCompactImages = false
+            clearMessageRenderCache()
+            clearStreamingPrefix()
+            lastImageRenderPlan = [:]
+            renderTranscript()
+        }
+    }
+
+    private func removeCachedMessage(_ index: Int) {
+        messageRenderCache.removeValue(forKey: index)
+        messageRenderCacheWeights.removeValue(forKey: index)
+    }
+
+    private func clearMessageRenderCache() {
+        messageRenderCache.removeAll()
+        messageRenderCacheWeights.removeAll()
+    }
+
+    private func enforceMessageRenderCacheLimit(keeping current: Int) {
+        var total = messageRenderCacheWeights.values.reduce(0, +)
+        while total > messageRenderCacheMaxTotalWeight,
+              let oldest = messageRenderCache.keys.filter({ $0 != current }).min() {
+            total -= messageRenderCacheWeights.removeValue(forKey: oldest) ?? 0
+            messageRenderCache.removeValue(forKey: oldest)
+        }
+    }
+
     private func messageCacheWeight(text: String, attachmentCount: Int) -> Int {
         let markdownImages = max(0, text.components(separatedBy: "![").count - 1)
         return text.utf16.count + (attachmentCount + markdownImages) * 4_000
@@ -3732,7 +3815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return loadLocalImage(path, cache: false)
         }
-        let image = NSImage(cgImage: cgImage, size: NSSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: CGFloat(cgImage.width) / 2.0, height: CGFloat(cgImage.height) / 2.0))
         if cache {
             localImageCache.setObject(image, forKey: key, cost: imagePixelCost(image))
         }
@@ -3788,7 +3871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 } else {
                     self.remoteImageFailed.insert(urlString)
                 }
-                self.messageRenderCache.removeAll()
+                self.clearMessageRenderCache()
                 self.renderTranscript()
             }
         }.resume()
@@ -3975,6 +4058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         let markdownImageCount = max(0, text.components(separatedBy: "![").count - 1)
         currentMessageCacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: markdownImageCount)
+        currentMessageImageBudget = currentImageRenderPlan[index] ?? 0
         if isPlaceholder {
             if activity == nil {
                 let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
@@ -4064,6 +4148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         style.lineBreakMode = .byWordWrapping
         style.headIndent = edge
         style.tailIndent = -max(0, usableWidth - maxBubbleWidth - edge)
+        currentImageRenderPlan = buildImageRenderPlan()
         let block = buildAssistantTailBlock(index: idx, item: session, text: text,
                                             bodyFont: bodyFont, labelFont: labelFont,
                                             style: style, maxBubbleWidth: maxBubbleWidth,
@@ -4113,6 +4198,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !suppressUI else { return }
         if updateStreamingTailIfPossible() { return }
         clearStreamingPrefix()
+        let plan = buildImageRenderPlan()
+        if plan != lastImageRenderPlan {
+            clearMessageRenderCache()
+            lastImageRenderPlan = plan
+        }
+        currentImageRenderPlan = plan
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let out = NSMutableAttributedString()
@@ -4190,15 +4281,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         ]))
                     }
                     let cacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: files.count)
+                    var remainingImages = currentImageRenderPlan[index] ?? 0
                     for path in files {
                         let url = URL(fileURLWithPath: path)
-                        if isImageFile(path), let image = loadDisplayImage(path, maxPixelSize: 400, cache: cacheImages) {
-                            block.append(NSAttributedString(string: "\n", attributes: [
-                                .font: bodyFont,
-                                .paragraphStyle: style
-                            ]))
-                            block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
-                                                                linkURL: url, alignment: .right))
+                        if isImageFile(path) {
+                            if remainingImages > 0, let image = loadDisplayImage(path, maxPixelSize: 400, cache: cacheImages) {
+                                remainingImages -= 1
+                                block.append(NSAttributedString(string: "\n", attributes: [
+                                    .font: bodyFont,
+                                    .paragraphStyle: style
+                                ]))
+                                block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
+                                                                    linkURL: url, alignment: .right))
+                            } else {
+                                block.append(NSAttributedString(string: "\n🖼 \(url.lastPathComponent)", attributes: [
+                                    .font: bodyFont,
+                                    .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+                                    .link: url,
+                                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                    .paragraphStyle: style
+                                ]))
+                            }
                         } else if let preview = textDocumentPreview(path) {
                             let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                             let headerAttrs: [NSAttributedString.Key: Any] = [
@@ -4254,9 +4357,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                                    minWidth: wide ? maxBubbleWidth : 0))
                 }
                 if cacheMessage {
+                    removeCachedMessage(index)
                     messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, usableWidth, block, localBlocks)
+                    messageRenderCacheWeights[index] = messageCacheWeight(text: text, attachmentCount: files.count)
+                    enforceMessageRenderCacheLimit(keeping: index)
                 } else {
-                    messageRenderCache.removeValue(forKey: index)
+                    removeCachedMessage(index)
                 }
             }
         }
@@ -4440,6 +4546,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return (outLines.joined(separator: "\n"), images)
     }
 
+    private func countAssistantImageRefs(in text: String) -> Int {
+        var count = max(0, text.components(separatedBy: "![").count - 1)
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("MEDIA:") else { continue }
+            let path = String(trimmed.dropFirst("MEDIA:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if isImageFile(path) || path.hasPrefix("http://") || path.hasPrefix("https://") {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private func buildImageRenderPlan() -> [Int: Int] {
+        if memoryPressureCompactImages { return [:] }
+        var plan: [Int: Int] = [:]
+        var budget = imageRenderMaxTotal
+        let start = max(0, conversation.count - imageRenderWindowMessages)
+        guard conversation.count > start else { return plan }
+        for idx in stride(from: conversation.count - 1, through: start, by: -1) {
+            if budget <= 0 { break }
+            let role = conversation[idx].0
+            let text = conversation[idx].1
+            let count: Int
+            if role == "user" {
+                count = (messageAttachments[idx] ?? []).filter { isImageFile($0) }.count
+            } else {
+                count = countAssistantImageRefs(in: text)
+            }
+            guard count > 0 else { continue }
+            let allowed = min(count, imageRenderMaxPerMessage, budget)
+            if allowed > 0 {
+                plan[idx] = allowed
+                budget -= allowed
+            }
+        }
+        return plan
+    }
+
+    private func consumeImageRenderBudget() -> Bool {
+        if currentMessageImageBudget > 0 {
+            currentMessageImageBudget -= 1
+            return true
+        }
+        return false
+    }
+
     private func renderMarkdownImage(alt: String, target: String, bodyFont: NSFont, alignment: NSTextAlignment,
                                      maxWidth: CGFloat = 340, headIndent: CGFloat = 0, tailIndent: CGFloat = 0) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
@@ -4448,12 +4601,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         style.headIndent = headIndent
         style.tailIndent = tailIndent
         if target.hasPrefix("http://") || target.hasPrefix("https://") {
+            let label = alt.isEmpty ? target : alt
+            if !consumeImageRenderBudget() {
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: bodyFont,
+                    .foregroundColor: NSColor.linkColor,
+                    .paragraphStyle: style
+                ]
+                if let url = URL(string: target) { attrs[.link] = url }
+                return NSAttributedString(string: "🖼 \(label)", attributes: attrs)
+            }
             if let image = remoteImageCache.object(forKey: target as NSString), let url = URL(string: target) {
                 return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260, linkURL: url,
                                              alignment: alignment, headIndent: headIndent, tailIndent: tailIndent)
             }
             if !remoteImageFailed.contains(target) { fetchRemoteImage(target) }
-            let label = alt.isEmpty ? target : alt
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: bodyFont,
                 .foregroundColor: NSColor.linkColor,
@@ -4472,12 +4634,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if path.hasPrefix("~") {
             path = (path as NSString).expandingTildeInPath
         }
+        let label = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
+        if !consumeImageRenderBudget() {
+            return NSAttributedString(string: "🖼 \(label)", attributes: [
+                .font: bodyFont,
+                .foregroundColor: NSColor.linkColor,
+                .link: URL(fileURLWithPath: path),
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .paragraphStyle: style
+            ])
+        }
         if let image = loadDisplayImage(path, maxPixelSize: 680, cache: currentMessageCacheImages) {
             return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260,
                                          linkURL: URL(fileURLWithPath: path), alignment: alignment,
                                          headIndent: headIndent, tailIndent: tailIndent)
         }
-        let label = alt.isEmpty ? target : alt
         return NSAttributedString(string: "🖼 \(label)", attributes: [
             .font: bodyFont,
             .foregroundColor: NSColor.linkColor,
