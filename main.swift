@@ -288,7 +288,7 @@ final class TabButton: NSButton {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.alignment = .right
-        statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        statusLabel.font = NSFont.systemFont(ofSize: 12, weight: .bold)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         addSubview(titleLabel)
@@ -1104,7 +1104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 button.wantsLayer = true
                 button.layer?.cornerRadius = 6
                 button.translatesAutoresizingMaskIntoConstraints = false
-                button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                button.heightAnchor.constraint(equalToConstant: 28).isActive = true
                 button.setContentHuggingPriority(.defaultLow, for: .horizontal)
                 button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 tabStack.addArrangedSubview(button)
@@ -1124,7 +1124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 ? NSColor.controlAccentColor.withAlphaComponent(0.22)
                 : NSColor.clear).cgColor
             button.titleLabel.stringValue = tabTitle(for: item, index: idx)
-            button.titleLabel.font = NSFont.systemFont(ofSize: 11, weight: idx == currentIndex ? .semibold : .regular)
+            button.titleLabel.font = NSFont.systemFont(ofSize: 12, weight: idx == currentIndex ? .semibold : .regular)
             button.titleLabel.textColor = idx == currentIndex ? .labelColor : .secondaryLabelColor
             let status = tabStatus(for: item)
             button.statusLabel.stringValue = status.0
@@ -1588,8 +1588,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ])
         addTabButton.toolTip = "New chat"
         addTabButton.translatesAutoresizingMaskIntoConstraints = false
-        addTabButton.widthAnchor.constraint(equalToConstant: 26).isActive = true
-        addTabButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        addTabButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        addTabButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
         addTabButton.setContentHuggingPriority(.required, for: .horizontal)
         addTabButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
