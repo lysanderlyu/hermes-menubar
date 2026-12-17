@@ -716,9 +716,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var clipboardTimer: Timer?
     private var lastClipboardChangeCount = NSPasteboard.general.changeCount
     private var memoryPressureCompactImages = false
-    private let memoryTrimThresholdMB: Double = 400
-    private let memoryCompactThresholdMB: Double = 520
-    private let memoryRecoverThresholdMB: Double = 360
+    private let memoryTrimThresholdMB: Double = 320
+    private let memoryCompactThresholdMB: Double = 420
+    private let memoryRecoverThresholdMB: Double = 280
     private var memoryTrimmed = false
     private var remoteImageLoading: Set<String> = []
     private var remoteImageFailed: Set<String> = []
