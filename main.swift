@@ -659,6 +659,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var imagePreviewPanel: NSPanel?
     private var pendingDraft = ""
     private var messageRenderCache: [Int: (role: String, text: String, fontSize: CGFloat, placeholder: Bool, attachmentKey: String, width: CGFloat, attributed: NSAttributedString, contentBlocks: [NSRange])] = [:]
+    private var streamPrefixSession: SessionStore?
+    private var streamPrefixMessageIndex = -1
+    private var streamPrefixConversationCount = 0
+    private var streamPrefixFontSize: CGFloat = 0
+    private var streamPrefixUsableWidth: CGFloat = 0
+    private var streamPrefixLength = 0
+    private var streamPrefixBubbles: [ChatBubbleRange] = []
+    private var streamPrefixContentBlocks: [ContentBlockRange] = []
 
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
@@ -3864,8 +3872,172 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return out
     }
 
+    private func buildAssistantTailBlock(index: Int, item: SessionStore, text: String,
+                                         bodyFont: NSFont, labelFont: NSFont,
+                                         style: NSParagraphStyle, maxBubbleWidth: CGFloat,
+                                         isPlaceholder: Bool) -> NSMutableAttributedString {
+        let block = NSMutableAttributedString()
+        let labelColor: NSColor = .secondaryLabelColor
+        let labelLine = NSMutableAttributedString(string: "Hermes", attributes: [
+            .font: labelFont,
+            .foregroundColor: labelColor,
+            .paragraphStyle: style
+        ])
+        if let elapsed = item.responseDurations[index] {
+            labelLine.append(NSAttributedString(string: "  ·  Total " + formatElapsed(elapsed), attributes: [
+                .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: style
+            ]))
+        }
+        labelLine.append(NSAttributedString(string: "\n", attributes: [
+            .font: labelFont,
+            .foregroundColor: labelColor,
+            .paragraphStyle: style
+        ]))
+        block.append(labelLine)
+        let activity = activityAttributedString(for: index, item: item, bodyFont: bodyFont, baseStyle: style)
+        if let activity = activity {
+            block.append(activity)
+        }
+        if isPlaceholder {
+            if activity == nil {
+                let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
+                block.append(NSAttributedString(string: "Replying…", attributes: [
+                    .font: italic,
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: style
+                ]))
+            }
+        } else {
+            block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
+                                                contentWidth: maxBubbleWidth - 24,
+                                                maxImageWidth: maxBubbleWidth - 24))
+        }
+        return block
+    }
+
+    private func clearStreamingPrefix() {
+        streamPrefixSession = nil
+        streamPrefixMessageIndex = -1
+        streamPrefixConversationCount = 0
+        streamPrefixFontSize = 0
+        streamPrefixUsableWidth = 0
+        streamPrefixLength = 0
+        streamPrefixBubbles = []
+        streamPrefixContentBlocks = []
+    }
+
+    private func storeStreamingPrefixIfPossible(bubbles: [ChatBubbleRange],
+                                                contentBlocks: [ContentBlockRange],
+                                                usableWidth: CGFloat) {
+        guard let idx = activeAssistantIndex, idx == conversation.count - 1,
+              idx >= 0, idx < conversation.count,
+              conversation[idx].0 == "assistant",
+              let lastBubble = bubbles.last, !lastBubble.isUser else {
+            clearStreamingPrefix()
+            return
+        }
+        let lastText = conversation[idx].1
+        let isPlaceholder = lastText.isEmpty && isRunning && activeAssistantIndex == idx
+        if lastText.isEmpty && !isPlaceholder {
+            clearStreamingPrefix()
+            return
+        }
+        let prefixLength = lastBubble.range.location
+        guard prefixLength >= 0, prefixLength <= (transcript.textStorage?.length ?? 0) else {
+            clearStreamingPrefix()
+            return
+        }
+        streamPrefixSession = session
+        streamPrefixMessageIndex = idx
+        streamPrefixConversationCount = conversation.count
+        streamPrefixFontSize = fontSize
+        streamPrefixUsableWidth = usableWidth
+        streamPrefixLength = prefixLength
+        streamPrefixBubbles = Array(bubbles.dropLast())
+        streamPrefixContentBlocks = contentBlocks.filter {
+            $0.range.location + $0.range.length <= prefixLength
+        }
+    }
+
+    private func updateStreamingTailIfPossible() -> Bool {
+        guard let idx = activeAssistantIndex, idx == conversation.count - 1,
+              idx >= 0, idx < conversation.count,
+              conversation[idx].0 == "assistant",
+              let storage = transcript.textStorage,
+              let prefixSession = streamPrefixSession, prefixSession === session,
+              streamPrefixMessageIndex == idx,
+              streamPrefixConversationCount == conversation.count,
+              abs(streamPrefixFontSize - fontSize) < 0.01 else { return false }
+        let bodyFont = NSFont.systemFont(ofSize: fontSize)
+        let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let scrollWidth = transcriptScroll?.contentSize.width ?? 600
+        let containerWidth = transcript.textContainer?.size.width ?? max(200, scrollWidth - transcript.textContainerInset.width * 2)
+        let padding = transcript.textContainer?.lineFragmentPadding ?? 4
+        let usableWidth = max(220, containerWidth - padding * 2)
+        let maxBubbleWidth = max(180, min(usableWidth - 12, usableWidth * 0.78))
+        guard abs(streamPrefixUsableWidth - usableWidth) < 0.5,
+              streamPrefixLength >= 0, streamPrefixLength <= storage.length else { return false }
+        let edge: CGFloat = 6
+        let text = conversation[idx].1
+        let isPlaceholder = text.isEmpty && isRunning && activeAssistantIndex == idx
+        let style = NSMutableParagraphStyle()
+        style.alignment = .left
+        style.lineSpacing = 2
+        style.paragraphSpacing = 4
+        style.lineBreakMode = .byWordWrapping
+        style.headIndent = edge
+        style.tailIndent = -max(0, usableWidth - maxBubbleWidth - edge)
+        let block = buildAssistantTailBlock(index: idx, item: session, text: text,
+                                            bodyFont: bodyFont, labelFont: labelFont,
+                                            style: style, maxBubbleWidth: maxBubbleWidth,
+                                            isPlaceholder: isPlaceholder)
+        block.append(NSAttributedString(string: "\n\n", attributes: [
+            .font: bodyFont,
+            .paragraphStyle: style
+        ]))
+        let shouldStickToBottom: Bool = {
+            guard let scroll = transcriptScroll else { return true }
+            let clip = scroll.contentView
+            let maxY = max(0, transcript.frame.height - clip.bounds.height)
+            return maxY - clip.bounds.origin.y <= 24
+        }()
+        var localBlocks: [NSRange] = []
+        block.enumerateAttribute(hermesContentBlockAttribute, in: NSRange(location: 0, length: block.length)) { value, range, _ in
+            if value != nil { localBlocks.append(range) }
+        }
+        let replaceRange = NSRange(location: streamPrefixLength, length: storage.length - streamPrefixLength)
+        storage.beginEditing()
+        storage.replaceCharacters(in: replaceRange, with: block)
+        storage.endEditing()
+        var newBubbles = streamPrefixBubbles
+        let bubbleLength = max(0, block.length - 2)
+        if bubbleLength > 0 {
+            let wide = text.contains("```") || text.contains("|")
+            newBubbles.append(ChatBubbleRange(range: NSRange(location: streamPrefixLength, length: bubbleLength),
+                                              isUser: false, isPlaceholder: isPlaceholder,
+                                              minWidth: wide ? maxBubbleWidth : 0))
+        }
+        var newBlocks = streamPrefixContentBlocks
+        for r in localBlocks {
+            newBlocks.append(ContentBlockRange(range: NSRange(location: streamPrefixLength + r.location, length: r.length), isUser: false))
+        }
+        transcript.setBubbles(newBubbles)
+        transcript.setContentBlocks(newBlocks)
+        if shouldStickToBottom {
+            transcript.scrollToEndOfDocument(nil)
+        }
+        if let scroll = transcriptScroll {
+            scrollTargetY = scroll.contentView.bounds.origin.y
+        }
+        return true
+    }
+
     private func renderTranscript() {
         guard !suppressUI else { return }
+        if updateStreamingTailIfPossible() { return }
+        clearStreamingPrefix()
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
         let labelFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let out = NSMutableAttributedString()
@@ -3978,42 +4150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         }
                     }
                 } else {
-                    let labelLine = NSMutableAttributedString(string: label, attributes: [
-                        .font: labelFont,
-                        .foregroundColor: labelColor,
-                        .paragraphStyle: style
-                    ])
-                    if let elapsed = session.responseDurations[index] {
-                        labelLine.append(NSAttributedString(string: "  ·  Total " + formatElapsed(elapsed), attributes: [
-                            .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
-                            .foregroundColor: NSColor.secondaryLabelColor,
-                            .paragraphStyle: style
-                        ]))
-                    }
-                    labelLine.append(NSAttributedString(string: "\n", attributes: [
-                        .font: labelFont,
-                        .foregroundColor: labelColor,
-                        .paragraphStyle: style
-                    ]))
-                    block.append(labelLine)
-                    let activity = activityAttributedString(for: index, item: session, bodyFont: bodyFont, baseStyle: style)
-                    if let activity = activity {
-                        block.append(activity)
-                    }
-                    if isPlaceholder {
-                        if activity == nil {
-                            let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
-                            block.append(NSAttributedString(string: "Replying…", attributes: [
-                                .font: italic,
-                                .foregroundColor: NSColor.secondaryLabelColor,
-                                .paragraphStyle: style
-                            ]))
-                        }
-                    } else {
-                        block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
-                                                            contentWidth: maxBubbleWidth - 24,
-                                                            maxImageWidth: maxBubbleWidth - 24))
-                    }
+                    block.append(buildAssistantTailBlock(index: index, item: session, text: text,
+                                                         bodyFont: bodyFont, labelFont: labelFont,
+                                                         style: style, maxBubbleWidth: maxBubbleWidth,
+                                                         isPlaceholder: isPlaceholder))
                 }
                 block.append(NSAttributedString(string: "\n\n", attributes: [
                     .font: bodyFont,
@@ -4054,6 +4194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let scroll = transcriptScroll {
             scrollTargetY = scroll.contentView.bounds.origin.y
         }
+        storeStreamingPrefixIfPossible(bubbles: bubbles, contentBlocks: contentBlocks, usableWidth: usableWidth)
     }
 
     @objc private func decreaseFont() { setFontSize(fontSize - 1) }
