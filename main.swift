@@ -2005,9 +2005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if unreadCount != 0 {
             unreadCount = 0
         }
-        for item in sessions {
-            item.unreadDone = false
-        }
+        session.unreadDone = false
         if runState != .running {
             runState = .idle
         }
@@ -2123,8 +2121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         restoreInputSource()
         if unreadCount != 0 { unreadCount = 0 }
-        if sessions.contains(where: { $0.unreadDone }) {
-            for item in sessions { item.unreadDone = false }
+        if session.unreadDone {
+            session.unreadDone = false
             updateSessionTabs()
         }
         updateUnreadBadge()
