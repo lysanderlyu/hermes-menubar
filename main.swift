@@ -628,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputField: NSTextField!
     private var sendButton: NSButton!
     private var stateSaveTimer: Timer?
+    private let stateSaveQueue = DispatchQueue(label: "com.lysander.hermesbar.state-save", qos: .utility)
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
@@ -1296,7 +1297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    private func saveState() {
+    private func saveState(sync: Bool = false) {
         stateSaveTimer?.invalidate()
         stateSaveTimer = nil
         if !suppressUI, let field = inputField {
@@ -1340,8 +1341,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                    sessions: storedSessions,
                                    currentSessionIndex: currentIndex,
                                    pendingAttachments: current.pendingAttachments.isEmpty ? nil : current.pendingAttachments.map { $0.path })
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: stateURL, options: .atomic)
+        let url = stateURL
+        let writeState = {
+            guard let data = try? JSONEncoder().encode(state) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
+        if sync {
+            stateSaveQueue.sync(execute: writeState)
+        } else {
+            stateSaveQueue.async(execute: writeState)
+        }
     }
 
     private func applyStatusIcon() {
@@ -2273,7 +2282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 cleanupStaleSession(sid)
             }
         }
-        saveState()
+        saveState(sync: true)
         savePanelFrame()
     }
 
@@ -2778,19 +2787,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachments.removeAll()
         updateAttachmentLabel()
         hideSuggestions()
-        saveState()
-        renderTranscript()
-        requestTranscriptScrollToEnd()
-        updateSessionTabs()
 
         if isRunning {
+            renderTranscript()
+            requestTranscriptScrollToEnd()
+            updateSessionTabs()
             queuedRequests.append(request)
             statusLabel.stringValue = "Queued (\(queuedRequests.count))"
             updateUnreadBadge()
-            saveState()
+            scheduleStateSave()
             return
         }
         startRequest(request)
+        updateSessionTabs()
+        scheduleStateSave()
     }
 
     private func startRequest(_ request: PendingRequest) {
