@@ -7,6 +7,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Menu-bar icon defaults to a monochrome chat-bubbles template; right-click → `Choose Icon…` to pick any image, or `Reset Icon` to restore the default.
 - Right-click → `Set Media Storage…` to choose where pasted media cache is stored, or `Reset Media Storage` to use the default Application Support folder.
 - Restores the active input method when the panel opens.
+- Usage line above the tab strip: DeepSeek account balance (from `~/.hermes/.env`'s `DEEPSEEK_API_KEY`) and today's call count / estimated cost from `~/.hermes/state.db`; refreshes every 30 s.
 - Current conversation and session ID persist across app restarts; `Cmd+N` clears the saved session.
 - Custom app icon (`AppIcon.icns`).
 - Adjustable UI font size with `Cmd+=` / `Cmd+-` (persisted); header, buttons, status, transcript, slash list, and context menu all follow it.

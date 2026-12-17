@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import Speech
 import AVFoundation
 import ImageIO
+import SQLite3
 
 final class HermesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -710,6 +711,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
+    private var usageLabel: NSTextField!
+    private var usageTimer: Timer?
+    private var usageBalance: String?
+    private var usageTodayCalls = 0
+    private var usageTodayCost = 0.0
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
     private var slashCommands: [SlashCommand] = []
@@ -811,6 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         startMemoryMonitor()
         startClipboardMonitor()
         startStaleSessionCleanup()
+        startUsageMonitor()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1443,6 +1450,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         addTabButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
 
+        usageLabel = NSTextField(labelWithString: "DeepSeek")
+        usageLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        usageLabel.textColor = .secondaryLabelColor
+        usageLabel.lineBreakMode = .byTruncatingTail
+        usageLabel.translatesAutoresizingMaskIntoConstraints = false
+        usageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         transcript = ClickableTextView()
         transcript.delegate = self
@@ -1534,6 +1547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputStack.spacing = 6
         inputStack.translatesAutoresizingMaskIntoConstraints = false
 
+        background.addSubview(usageLabel)
         background.addSubview(tabStack)
         background.addSubview(addTabButton)
         background.addSubview(headerStack)
@@ -1543,6 +1557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.addSubview(inputStack)
 
         NSLayoutConstraint.activate([
+            usageLabel.topAnchor.constraint(equalTo: background.topAnchor, constant: 9),
+            usageLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            usageLabel.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -14),
+            usageLabel.heightAnchor.constraint(equalToConstant: 14),
             tabStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 34),
             tabStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             tabStack.trailingAnchor.constraint(equalTo: addTabButton.leadingAnchor, constant: -4),
@@ -4065,6 +4083,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let editor = inputField.currentEditor(), !isComposingInline {
             editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
         }
+    }
+
+    private func startUsageMonitor() {
+        refreshUsage()
+        let timer = Timer(timeInterval: 30.0, repeats: true) { [weak self] _ in
+            self?.refreshUsage()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        usageTimer = timer
+    }
+
+    private func refreshUsage() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let today = AppDelegate.todayDeepSeekUsage()
+            let balance = AppDelegate.fetchDeepSeekBalance()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.usageTodayCalls = today.calls
+                self.usageTodayCost = today.cost
+                if let balance { self.usageBalance = balance }
+                self.updateUsageLabel()
+            }
+        }
+    }
+
+    private func updateUsageLabel() {
+        guard usageLabel != nil else { return }
+        var parts = ["DeepSeek"]
+        parts.append("Balance " + (usageBalance ?? "—"))
+        let cost = String(format: "$%.2f", usageTodayCost)
+        parts.append("Today \(cost) · \(usageTodayCalls) calls")
+        usageLabel.stringValue = parts.joined(separator: "  ·  ")
+    }
+
+    private static func todayDeepSeekUsage() -> (calls: Int, cost: Double) {
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return (0, 0) }
+        defer { sqlite3_close(db) }
+        var calls = 0
+        var cost = 0.0
+        var stmt: OpaquePointer?
+        let sql = "SELECT COALESCE(SUM(api_call_count),0), COALESCE(SUM(estimated_cost_usd),0) FROM session_model_usage WHERE billing_provider='deepseek' AND date(first_seen,'unixepoch','localtime') = date('now','localtime')"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                calls = Int(sqlite3_column_int64(stmt, 0))
+                cost = sqlite3_column_double(stmt, 1)
+            }
+        }
+        if stmt != nil { sqlite3_finalize(stmt) }
+        return (calls, cost)
+    }
+
+    private static func fetchDeepSeekBalance() -> String? {
+        let envURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/.env")
+        guard let raw = try? String(contentsOf: envURL, encoding: .utf8) else { return nil }
+        var apiKey: String?
+        for line in raw.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("DEEPSEEK_API_KEY=") {
+                let v = String(t.dropFirst("DEEPSEEK_API_KEY=".count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                if !v.isEmpty { apiKey = v }
+            }
+        }
+        guard let key = apiKey, let url = URL(string: "https://api.deepseek.com/user/balance") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let sem = DispatchSemaphore(value: 0)
+        var result: String?
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            defer { sem.signal() }
+            guard let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let infos = obj["balance_infos"] as? [[String: Any]],
+                  let first = infos.first,
+                  let total = first["total_balance"] as? String else { return }
+            let cur = (first["currency"] as? String) ?? "CNY"
+            result = cur == "CNY" ? "¥\(total)" : "\(total) \(cur)"
+        }.resume()
+        sem.wait()
+        return result
     }
 
     private func startMemoryMonitor() {
