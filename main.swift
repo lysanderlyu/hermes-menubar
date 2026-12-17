@@ -4702,6 +4702,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let activity = activityAttributedString(for: index, item: item, bodyFont: bodyFont, baseStyle: style)
         if let activity = activity {
             block.append(activity)
+            if !isPlaceholder {
+                let spacerStyle = NSMutableParagraphStyle()
+                spacerStyle.paragraphSpacing = 2
+                block.append(NSAttributedString(string: "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 6),
+                    .paragraphStyle: spacerStyle
+                ]))
+            }
         }
         let markdownImageCount = max(0, text.components(separatedBy: "![").count - 1)
         currentMessageCacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: markdownImageCount)
