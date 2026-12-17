@@ -1,0 +1,340 @@
+import argparse
+import asyncio
+import json
+import os
+import sys
+import uuid
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def _choices(raw):
+    if not isinstance(raw, list) or not raw:
+        return ["once", "session", "always", "deny"]
+    out = []
+    for item in raw:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            value = item.get("id") or item.get("value") or item.get("choice") or item.get("name")
+            if isinstance(value, str):
+                out.append(value)
+    return out or ["once", "session", "always", "deny"]
+
+
+def _summary_lines(result):
+    lines = []
+    if isinstance(result.get("lines"), list):
+        lines.extend(str(x) for x in result["lines"] if x is not None)
+    summary = result.get("summary")
+    if isinstance(summary, dict):
+        for key in ("headline", "token_line", "note"):
+            value = summary.get(key)
+            if value:
+                lines.append(str(value))
+    elif isinstance(summary, str) and summary:
+        lines.append(summary)
+    if not lines:
+        lines.append(json.dumps(result, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+async def _emit_gateway_events(client, sid, terminal_seen):
+    while True:
+        try:
+            frame = await client.events.get()
+        except asyncio.CancelledError:
+            return
+        if isinstance(frame, Exception):
+            emit({"event": "run.failed", "error": str(frame)})
+            terminal_seen.set()
+            return
+        params = frame.get("params") if isinstance(frame.get("params"), dict) else None
+        if not params:
+            continue
+        ev_type = params.get("type")
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        ev_sid = params.get("session_id") or sid
+        if ev_sid != sid and ev_type not in ("sessions.changed", "platforms.changed"):
+            continue
+        if ev_type == "message.delta":
+            text = payload.get("text") or payload.get("delta") or ""
+            if text:
+                emit({"event": "message.delta", "delta": text})
+        elif ev_type == "thinking.delta":
+            text = payload.get("text") or payload.get("delta") or ""
+            if text:
+                emit({"event": "reasoning.delta", "text": text})
+        elif ev_type == "tool.start":
+            emit({
+                "event": "tool.started",
+                "tool": payload.get("name") or "tool",
+                "preview": payload.get("args_text") or payload.get("context") or "",
+                "tool_call_id": payload.get("tool_id") or payload.get("id"),
+            })
+        elif ev_type == "tool.complete":
+            emit({
+                "event": "tool.completed",
+                "tool": payload.get("name") or "tool",
+                "preview": payload.get("result_text") or payload.get("summary") or "",
+                "tool_call_id": payload.get("tool_id") or payload.get("id"),
+                "duration": payload.get("duration_s"),
+                "error": bool(payload.get("is_error") or payload.get("error")) or payload.get("success") is False,
+            })
+        elif ev_type == "approval.request":
+            emit({
+                "event": "approval.request",
+                "run_id": sid,
+                "request_id": payload.get("prompt_id"),
+                "prompt_id": payload.get("prompt_id"),
+                "execution_generation": payload.get("execution_generation"),
+                "choices": _choices(payload.get("choices")),
+                "command": payload.get("command") or "",
+                "description": payload.get("description") or "",
+            })
+        elif ev_type == "message.complete":
+            text = payload.get("text")
+            if not isinstance(text, str):
+                text = payload.get("content") if isinstance(payload.get("content"), str) else ""
+            outcome = payload.get("outcome") or payload.get("status") or "completed"
+            if outcome in ("interrupted", "cancelled", "canceled", "stopped"):
+                emit({"event": "run.cancelled"})
+            elif outcome in ("failed", "error"):
+                err = payload.get("error") or "run failed"
+                emit({"event": "run.failed", "error": str(err)})
+            else:
+                usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+                input_tokens = usage.get("prompt")
+                if input_tokens is None:
+                    input_tokens = usage.get("input")
+                out_tokens = usage.get("completion")
+                if out_tokens is None:
+                    out_tokens = usage.get("output")
+                emit({
+                    "event": "run.completed",
+                    "output": text,
+                    "usage": {
+                        "input_tokens": int(input_tokens or 0),
+                        "output_tokens": int(out_tokens or 0),
+                        "total_tokens": int(usage.get("total") or 0),
+                    },
+                })
+            terminal_seen.set()
+            return
+
+
+async def _stdin_commands(client, sid, state):
+    loop = asyncio.get_running_loop()
+    while True:
+        line = await loop.run_in_executor(None, sys.stdin.readline)
+        if not line:
+            return
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            cmd = json.loads(line)
+        except Exception:
+            continue
+        kind = cmd.get("cmd")
+        if kind == "approval":
+            prompt_id = cmd.get("request_id") or cmd.get("prompt_id")
+            generation = cmd.get("execution_generation")
+            if prompt_id:
+                try:
+                    await client.rpc("approval.respond", session_id=sid,
+                                     execution_generation=generation,
+                                     prompt_id=prompt_id, choice=cmd.get("choice") or "deny")
+                except Exception as exc:
+                    emit({"event": "local.error", "text": "approval failed: %s" % exc})
+        elif kind == "stop":
+            try:
+                snap = await client.rpc("session.resume", session_id=sid)
+                gen = state.get("generation", snap.get("execution_generation"))
+                await client.rpc("session.interrupt", session_id=sid, execution_generation=gen)
+            except Exception as exc:
+                emit({"event": "local.error", "text": "stop failed: %s" % exc})
+
+
+async def run_turn(args):
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    with open(args.input_file, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    async with connect_gateway() as client:
+        sid = args.session_id or ""
+        try:
+            if sid:
+                await client.rpc("session.resume", session_id=sid)
+            else:
+                created = await client.rpc("session.create", source="tui",
+                                           request_id=uuid.uuid4().hex)
+                sid = created.get("stored_session_id") or created.get("session_id")
+                emit({"event": "session.created", "session_id": sid})
+        except GatewayRPCError as exc:
+            emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
+            return
+        terminal = asyncio.Event()
+        state = {}
+        consumer = asyncio.create_task(_emit_gateway_events(client, sid, terminal))
+        reader = asyncio.create_task(_stdin_commands(client, sid, state))
+        try:
+            await client.rpc("prompt.submit", session_id=sid, input_id=uuid.uuid4().hex, text=text)
+            await terminal.wait()
+        except GatewayRPCError as exc:
+            emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
+        except Exception as exc:
+            emit({"event": "run.failed", "error": str(exc)})
+        finally:
+            for task in (consumer, reader):
+                task.cancel()
+            for task in (consumer, reader):
+                try:
+                    await task
+                except BaseException:
+                    pass
+
+
+def _parse_compress_args(rest):
+    tokens = rest.split()
+    preview = False
+    partial = False
+    keep_last = 2
+    focus = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--preview":
+            preview = True
+            i += 1
+        elif tok == "here":
+            partial = True
+            i += 1
+            if i < len(tokens) and tokens[i].isdigit():
+                keep_last = max(0, int(tokens[i]))
+                i += 1
+        elif tok == "--aggressive":
+            focus.append(tok)
+            i += 1
+        else:
+            focus.append(tok)
+            i += 1
+    payload = {}
+    if preview:
+        payload["preview"] = True
+    if partial:
+        payload["partial"] = True
+        payload["keep_last"] = keep_last
+    if focus:
+        payload["focus"] = " ".join(focus)
+    return payload
+
+
+async def run_slash(args):
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    raw = args.command.strip()
+    if raw.startswith("/"):
+        raw = raw[1:]
+    name, _, rest = raw.partition(" ")
+    name = name.strip().lower()
+    rest = rest.strip()
+    async with connect_gateway() as client:
+        sid = args.session_id or ""
+        try:
+            if not sid:
+                created = await client.rpc("session.create", source="tui",
+                                           request_id=uuid.uuid4().hex)
+                sid = created.get("stored_session_id") or created.get("session_id")
+                emit({"event": "session.created", "session_id": sid})
+            else:
+                await client.rpc("session.resume", session_id=sid)
+        except GatewayRPCError as exc:
+            emit({"event": "local.output", "text": "Error: %s%s" % (exc, exc.data or "")})
+            return
+        try:
+            if name in ("compress", "compact"):
+                payload = _parse_compress_args(rest)
+                if payload.get("focus") == "--aggressive":
+                    emit({"event": "local.output", "text": "--aggressive is not supported."})
+                    return
+                snap = await client.rpc("session.resume", session_id=sid)
+                result = await client.rpc(
+                    "session.mutate", session_id=sid, operation="compress", payload=payload,
+                    request_id=uuid.uuid4().hex, expected_revision=snap["revision"],
+                    expected_generation=snap["execution_generation"], _timeout=660)
+                if result.get("status") == "preview":
+                    text = "\n".join(str(x) for x in result.get("lines") or [])
+                else:
+                    text = _summary_lines(result)
+                new_sid = result.get("stored_session_id") or result.get("session_id")
+                if isinstance(new_sid, str) and new_sid and new_sid != sid:
+                    emit({"event": "session.created", "session_id": new_sid})
+                emit({"event": "local.output", "text": text or "Compressed."})
+            elif name in ("title", "rename"):
+                if not rest:
+                    reply = await client.rpc("slash.exec", session_id=sid, command="title")
+                    emit({"event": "local.output", "text": reply.get("output") or "No title."})
+                else:
+                    snap = await client.rpc("session.resume", session_id=sid)
+                    result = await client.rpc(
+                        "session.mutate", session_id=sid, operation="rename",
+                        payload={"title": rest}, request_id=uuid.uuid4().hex,
+                        expected_revision=snap["revision"])
+                    title = result.get("title") or rest
+                    emit({"event": "title", "title": title})
+                    emit({"event": "local.output", "text": "Session title set: %s" % title})
+            elif name == "yolo":
+                word = rest.lower()
+                kwargs = {"session_id": sid, "key": "yolo"}
+                if word in ("on", "off"):
+                    kwargs["value"] = "1" if word == "on" else "0"
+                elif word not in ("", "status"):
+                    emit({"event": "local.output", "text": "Usage: /yolo [on|off]"})
+                    return
+                result = await client.rpc("config.set", **kwargs)
+                emit({"event": "local.output",
+                      "text": "YOLO %s for this session" % ("on" if str(result.get("value")) == "1" else "off")})
+            elif name == "stop":
+                snap = await client.rpc("session.resume", session_id=sid)
+                await client.rpc("session.interrupt", session_id=sid,
+                                 execution_generation=snap.get("execution_generation"))
+                emit({"event": "local.output", "text": "Interrupted."})
+            else:
+                command = name + ((" " + rest) if rest else "")
+                reply = await client.rpc("slash.exec", session_id=sid, command=command)
+                if isinstance(reply, dict):
+                    text = reply.get("output") or reply.get("notice") or reply.get("message")
+                    if not text and reply.get("type") in ("send", "skill"):
+                        text = reply.get("display") or ("/%s: use the composer to submit." % name)
+                    if not text:
+                        text = json.dumps(reply, ensure_ascii=False)
+                else:
+                    text = str(reply)
+                emit({"event": "local.output", "text": str(text)})
+        except GatewayRPCError as exc:
+            detail = ""
+            data = getattr(exc, "data", None)
+            if isinstance(data, dict) and data.get("detail"):
+                detail = ": " + str(data["detail"])
+            emit({"event": "local.output", "text": "Error: %s%s%s" % (exc, detail, (" " + str(data)) if data and not detail else "")})
+        except Exception as exc:
+            emit({"event": "local.output", "text": "Error: %s" % exc})
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["run", "slash"])
+    parser.add_argument("--session-id", default="")
+    parser.add_argument("--input-file", default="")
+    parser.add_argument("--command", default="")
+    args = parser.parse_args()
+    if args.mode == "run":
+        asyncio.run(run_turn(args))
+    else:
+        asyncio.run(run_slash(args))
+
+
+if __name__ == "__main__":
+    main()

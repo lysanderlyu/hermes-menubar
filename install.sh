@@ -50,6 +50,9 @@ fi
 if [ -f "commands.json" ]; then
   cp "commands.json" "$APP_DIR/Contents/Resources/commands.json"
 fi
+if [ -f "hermes_gateway_bridge.py" ]; then
+  cp "hermes_gateway_bridge.py" "$APP_DIR/Contents/Resources/hermes_gateway_bridge.py"
+fi
 
 swiftc -swift-version 5 "main.swift" \
   -o "$APP_DIR/Contents/MacOS/$APP_NAME.new" \

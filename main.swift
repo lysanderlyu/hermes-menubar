@@ -836,6 +836,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ?? "\(home)/.hermes/hermes-agent/.hermes/bin/hermes"
     }
 
+    private var nativeBridgeProcess: Process?
+    private var nativeBridgeInput: FileHandle?
+    private var nativeBridgeOutput: Pipe?
+    private var nativeBridgeError: Pipe?
+    private var nativeBridgeBuffer = ""
+    private var nativeBridgeErrorText = ""
+    private var nativeBridgeMode = ""
+    private var nativeBridgeTempFile: URL?
+
+    private var hermesPythonPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let env = ProcessInfo.processInfo.environment
+        var candidates: [String] = []
+        if let custom = env["HERMES_PYTHON"], !custom.isEmpty { candidates.append(custom) }
+        candidates.append("\(home)/.hermes/hermes-agent/venv/bin/python")
+        candidates.append("\(home)/.hermes/hermes-agent/.venv/bin/python")
+        if let path = env["PATH"] {
+            candidates.append(contentsOf: path.split(separator: ":").map { "\($0)/python3" })
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/python3"
+    }
+
+    private var gatewayBridgeScriptPath: String {
+        if let path = Bundle.main.path(forResource: "hermes_gateway_bridge", ofType: "py") {
+            return path
+        }
+        return "\(FileManager.default.currentDirectoryPath)/hermes_gateway_bridge.py"
+    }
+
+    private func isNativeLocalSession() -> Bool {
+        guard useGatewayMode else { return false }
+        guard let sid = sessionID, !sid.isEmpty else { return true }
+        return sid.hasPrefix("local-")
+    }
+
+    private func logBridgeError(_ text: String) {
+        let path = "/tmp/hermesbar-native-bridge.log"
+        let line = String(format: "%.0f ", Date().timeIntervalSince1970) + text + "\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: path), let h = try? FileHandle(forWritingTo: url) {
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: data)
+            try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
     private func installMainMenu() {
         // Accessory apps still need an Edit menu: AppKit routes Cmd+C/V/X/Z/A
         // through menu key equivalents, otherwise only custom-handled keys work.
@@ -2849,6 +2898,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
+        if useGatewayMode, text.hasPrefix("/"), attachments.isEmpty {
+            if !isNativeLocalSession() {
+                statusLabel.stringValue = "Hermes commands require a new tab"
+                return
+            }
+            if isRunning {
+                statusLabel.stringValue = "Cannot run a command while replying"
+                return
+            }
+            runNativeSlashCommand(text)
+            return
+        }
+
         var query = text
         if !attachments.isEmpty {
             query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
@@ -2920,7 +2982,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if !suppressUI { statusLabel.stringValue = "" }
 
         if useGatewayMode {
-            startGatewayRun(request)
+            if isNativeLocalSession() {
+                startNativeGatewayRun(request)
+            } else {
+                startGatewayRun(request)
+            }
         } else {
             startCLIRequest(request)
         }
@@ -3079,6 +3145,261 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         return history
+    }
+
+    private func runNativeSlashCommand(_ text: String) {
+        finishReveal()
+        interruptedRequest = false
+        assistantText = ""
+        visibleAssistantText = ""
+        let userIndex = conversation.count
+        conversation.append(("user", text))
+        session.messageTimes[userIndex] = Date()
+        conversation.append(("assistant", ""))
+        activeAssistantIndex = conversation.count - 1
+        if let idx = activeAssistantIndex {
+            session.messageTimes[idx] = Date()
+            session.activities[idx] = []
+            session.activityExpanded.removeValue(forKey: idx)
+            session.responseStartedAt[idx] = Date()
+            session.responseDurations.removeValue(forKey: idx)
+            removeCachedMessage(idx)
+        }
+        inputField.stringValue = ""
+        session.draft = ""
+        updateInputHeight()
+        hideSuggestions()
+        renderTranscript()
+        requestTranscriptScrollToEnd()
+        setRunning(true)
+        runState = .running
+        gatewayRunFinished = false
+        activeRunID = "local-slash"
+        updateUnreadBadge()
+        refreshTabsSoon()
+        if !suppressUI { statusLabel.stringValue = "Running command…" }
+        let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
+        startNativeBridge(mode: "slash", sessionID: sid, text: nil, command: text)
+        updateSessionTabs()
+        scheduleStateSave()
+    }
+
+    private func startNativeGatewayRun(_ request: PendingRequest) {
+        gatewayRunFinished = false
+        activeRunID = "local-gateway"
+        lastProcessActivity = Date()
+        startWatchdog()
+        let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
+        startNativeBridge(mode: "run", sessionID: sid, text: request.query, command: nil)
+    }
+
+    private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?) {
+        stopNativeBridge()
+        nativeBridgeBuffer = ""
+        nativeBridgeErrorText = ""
+        nativeBridgeMode = mode
+        nativeBridgeTempFile = nil
+        let targetSession = session
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: hermesPythonPath)
+        var args = [gatewayBridgeScriptPath, mode]
+        if let sid = sid, !sid.isEmpty {
+            args += ["--session-id", sid]
+        }
+        if mode == "run" {
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hermesbar-native-\(UUID().uuidString).txt")
+            do {
+                try (text ?? "").write(to: tmp, atomically: true, encoding: .utf8)
+            } catch {
+                failGatewayRun("Cannot write request: \(error.localizedDescription)")
+                return
+            }
+            nativeBridgeTempFile = tmp
+            args += ["--input-file", tmp.path]
+        } else {
+            args += ["--command", command ?? ""]
+        }
+        p.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let hermesRoot = "\(home)/.hermes/hermes-agent"
+        env["PYTHONPATH"] = hermesRoot
+        if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+            env["HERMES_HOME"] = "\(home)/.hermes"
+        }
+        p.environment = env
+
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        nativeBridgeProcess = p
+        nativeBridgeInput = inPipe.fileHandleForWriting
+        nativeBridgeOutput = outPipe
+        nativeBridgeError = errPipe
+
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.withSession(targetSession) {
+                    self.lastProcessActivity = Date()
+                    self.nativeBridgeBuffer += text
+                    while let nl = self.nativeBridgeBuffer.firstIndex(of: "\n") {
+                        let line = String(self.nativeBridgeBuffer[..<nl])
+                        self.nativeBridgeBuffer = String(self.nativeBridgeBuffer[self.nativeBridgeBuffer.index(after: nl)...])
+                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty { continue }
+                        guard let obj = (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) as? [String: Any] else {
+                            self.logBridgeError("non-json: " + trimmed)
+                            continue
+                        }
+                        self.handleNativeBridgeEvent(obj)
+                    }
+                }
+            }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.withSession(targetSession) {
+                    self.nativeBridgeErrorText += text
+                    self.logBridgeError("stderr: " + text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.withSession(targetSession) {
+                    guard self.nativeBridgeProcess === proc else { return }
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    if let rest = try? outPipe.fileHandleForReading.readToEnd(), let text = String(data: rest, encoding: .utf8) {
+                        self.nativeBridgeBuffer += text
+                        while let nl = self.nativeBridgeBuffer.firstIndex(of: "\n") {
+                            let line = String(self.nativeBridgeBuffer[..<nl])
+                            self.nativeBridgeBuffer = String(self.nativeBridgeBuffer[self.nativeBridgeBuffer.index(after: nl)...])
+                            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty { continue }
+                            if let obj = (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) as? [String: Any] {
+                                self.handleNativeBridgeEvent(obj)
+                            }
+                        }
+                    }
+                    if let rest = try? errPipe.fileHandleForReading.readToEnd(), let text = String(data: rest, encoding: .utf8) {
+                        self.nativeBridgeErrorText += text
+                    }
+                    let mode = self.nativeBridgeMode
+                    let errText = self.nativeBridgeErrorText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let tmp = self.nativeBridgeTempFile {
+                        try? FileManager.default.removeItem(at: tmp)
+                        self.nativeBridgeTempFile = nil
+                    }
+                    self.nativeBridgeProcess = nil
+                    self.nativeBridgeInput = nil
+                    self.nativeBridgeOutput = nil
+                    self.nativeBridgeError = nil
+                    self.nativeBridgeMode = ""
+                    if self.isRunning && !self.gatewayRunFinished {
+                        if self.interruptedRequest {
+                            self.finishGatewayRun(status: .stopped, message: "Interrupted")
+                        } else if mode == "slash" {
+                            if self.assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                self.finishGatewayRun(status: .done, message: "Done")
+                            } else {
+                                self.finishGatewayRun(status: .done, message: "Done")
+                            }
+                        } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
+                            let msg = errText.isEmpty ? "gateway bridge exited (\(proc.terminationStatus))" : String(errText.suffix(200))
+                            self.finishGatewayRun(status: .failed, message: "Error: \(msg)")
+                        } else {
+                            self.finishGatewayRun(status: .failed, message: "Error: gateway bridge ended early")
+                        }
+                    }
+                }
+            }
+        }
+        do {
+            try p.run()
+        } catch {
+            nativeBridgeProcess = nil
+            nativeBridgeInput = nil
+            failGatewayRun("Cannot start gateway bridge: \(error.localizedDescription)")
+        }
+    }
+
+    private func stopNativeBridge() {
+        if let h = nativeBridgeInput {
+            try? h.close()
+        }
+        nativeBridgeInput = nil
+        if let p = nativeBridgeProcess, p.isRunning {
+            p.terminate()
+        }
+        nativeBridgeProcess = nil
+        nativeBridgeOutput?.fileHandleForReading.readabilityHandler = nil
+        nativeBridgeError?.fileHandleForReading.readabilityHandler = nil
+        nativeBridgeOutput = nil
+        nativeBridgeError = nil
+        nativeBridgeMode = ""
+        if let tmp = nativeBridgeTempFile {
+            try? FileManager.default.removeItem(at: tmp)
+            nativeBridgeTempFile = nil
+        }
+    }
+
+    private func writeNativeBridgeCommand(_ obj: [String: Any]) {
+        guard let h = nativeBridgeInput,
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              var line = String(data: data, encoding: .utf8) else { return }
+        line += "\n"
+        try? h.write(contentsOf: Data(line.utf8))
+    }
+
+    private func handleNativeBridgeEvent(_ event: [String: Any]) {
+        guard let name = event["event"] as? String else { return }
+        switch name {
+        case "session.created":
+            if let sid = event["session_id"] as? String, !sid.isEmpty {
+                sessionID = sid
+                saveState()
+            }
+        case "local.output":
+            if let text = event["text"] as? String {
+                if !assistantText.isEmpty { assistantText += "\n" }
+                assistantText += text
+                updateAssistantMessage()
+                if !suppressUI { statusLabel.stringValue = "Running command…" }
+            }
+        case "title":
+            if let title = event["title"] as? String, !title.isEmpty {
+                session.customTitle = title
+                updateSessionTabs()
+                updateSessionHeader()
+                saveState()
+            }
+        case "local.error":
+            if let text = event["text"] as? String {
+                logBridgeError("local.error: " + text)
+            }
+        default:
+            handleGatewayEvent(event)
+        }
     }
 
     private func startGatewayRun(_ request: PendingRequest) {
@@ -3445,6 +3766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         gatewaySession?.invalidateAndCancel()
         gatewaySession = nil
         gatewaySSEDelegate = nil
+        stopNativeBridge()
         activeRunID = nil
         if interruptedRequest || status == .stopped {
             if let idx = activeAssistantIndex, idx < conversation.count,
@@ -3487,6 +3809,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func requestGatewayStop(runID: String) {
+        if nativeBridgeProcess != nil {
+            writeNativeBridgeCommand(["cmd": "stop"])
+            return
+        }
         gatewayRequest(path: "/v1/runs/\(runID)/stop", method: "POST", body: [:]) { _ in }
     }
 
@@ -3714,6 +4040,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func sendApprovalResponse(runID: String, requestID: String?, generation: Any?, choice: String) {
+        if nativeBridgeProcess != nil {
+            var cmd: [String: Any] = ["cmd": "approval", "choice": choice]
+            if let requestID = requestID { cmd["request_id"] = requestID }
+            if let generation = generation { cmd["execution_generation"] = generation }
+            writeNativeBridgeCommand(cmd)
+            statusLabel.stringValue = choice == "deny" ? "Denied" : "Approved"
+            return
+        }
         var body: [String: Any] = ["choice": choice]
         if let requestID = requestID { body["request_id"] = requestID }
         if let generation = generation { body["execution_generation"] = generation }
@@ -3728,6 +4062,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func stopGatewayRunSync() {
+        if nativeBridgeProcess != nil {
+            writeNativeBridgeCommand(["cmd": "stop"])
+            stopNativeBridge()
+            return
+        }
         guard let runID = activeRunID, let url = URL(string: "/v1/runs/\(runID)/stop", relativeTo: gatewayBaseURL) else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
