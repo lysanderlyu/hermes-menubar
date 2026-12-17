@@ -438,6 +438,10 @@ final class ClickableTextView: NSTextView {
     private func bubbleRect(for bubble: ChatBubbleRange, layoutManager lm: NSLayoutManager) -> NSRect? {
         guard bubble.range.length > 0, bubble.range.location >= 0,
               bubble.range.location + bubble.range.length <= (textStorage?.length ?? 0) else { return nil }
+        // With non-contiguous layout, a freshly appended last line may not be laid
+        // out yet when bubbles are drawn before super.draw(); force layout for the
+        // whole bubble range so its rect covers every line.
+        lm.ensureLayout(forCharacterRange: bubble.range)
         var used = usedRect(forCharacterRange: bubble.range, layoutManager: lm)
         if used.isNull, let tc = textContainer {
             let glyphRange = lm.glyphRange(forCharacterRange: bubble.range, actualCharacterRange: nil)
@@ -479,6 +483,7 @@ final class ClickableTextView: NSTextView {
             if let cached = blockRectCache[index], cached.range == range {
                 rect = cached.rect
             } else {
+                lm.ensureLayout(forCharacterRange: range)
                 let used = usedRect(forCharacterRange: range, layoutManager: lm)
                 guard !used.isNull else { continue }
                 rect = used.insetBy(dx: -7, dy: -4)
@@ -5396,6 +5401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         storage.beginEditing()
         storage.replaceCharacters(in: replaceRange, with: block)
         storage.endEditing()
+        transcript.invalidateGeometryCaches()
         var newBubbles = streamPrefixBubbles
         let bubbleLength = max(0, block.length - 2)
         if bubbleLength > 0 {
