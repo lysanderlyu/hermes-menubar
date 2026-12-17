@@ -37,6 +37,7 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 - Task activity: each assistant reply shows a compact live `Task activity` block with reasoning and tool/shell steps (command, result preview, duration, running/done/failed status); after the reply completes it collapses to a one-line summary, and clicking the block expands or collapses the full step-by-step process. Activity steps persist with the session.
 - Each completed assistant reply shows its total elapsed time next to the `Hermes` label (for example `Hermes · Total 42.3s` or `Total 1m 12s`); saved with the session.
 - Streaming updates only rebuild and replace the active assistant reply tail in the text storage; earlier messages, bubbles and content blocks stay untouched, so per-frame streaming cost does not scale with total conversation length.
+- A manually renamed tab's title is sent as the conversation topic on every request (`instructions` for Gateway API, `HERMES_EPHEMERAL_SYSTEM_PROMPT` for CLI), so Hermes prioritizes skills and tools matching that tab topic (e.g. a tab named `notes` prioritizes notes/knowledge-base skills).
 - Streaming text reveal is paced at the active display's refresh rate (`maximumFramesPerSecond`, e.g. 60Hz / 120Hz / 144Hz) with the reveal duration kept around 1.5s.
 - Voice input: click the microphone button in the composer or press `Ctrl+T` (toggles start/stop) to dictate into the message box; first use asks for microphone and Speech Recognition permission.
 - `Ctrl+C` interrupts the current reply (queued messages continue).

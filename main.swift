@@ -2648,6 +2648,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func topicInstructions(for item: SessionStore) -> String? {
+        guard let raw = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let title = raw.replacingOccurrences(of: "\n", with: " ")
+        return "This HermesBar tab is manually named \"\(title)\". Treat that title as the conversation's primary topic and focus. Prioritize and proactively use Hermes skills, tools, and standing instructions relevant to that topic (for example, a tab named \"notes\" or \"笔记\" should prioritize note-taking/knowledge-base skills such as obsidian and knowledge-note-editing). Keep answers aligned with the tab topic unless the user explicitly changes the subject."
+    }
+
     private func startCLIRequest(_ request: PendingRequest) {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("hermesbar-query-\(UUID().uuidString).txt")
@@ -2759,6 +2765,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         var body: [String: Any] = ["input": request.query]
+        if let topic = topicInstructions(for: targetSession) {
+            body["instructions"] = topic
+        }
         var newSessionID: String?
         if let sid = sessionID, sid.hasPrefix("hermesbar-") {
             body["session_id"] = sid
@@ -3264,6 +3273,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         env["PATH"] = "\(home)/.hermes/hermes-agent/.hermes/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
             env["HERMES_HOME"] = "\(home)/.hermes"
+        }
+        if let topic = topicInstructions(for: targetSession) {
+            if let existing = env["HERMES_EPHEMERAL_SYSTEM_PROMPT"], !existing.isEmpty {
+                env["HERMES_EPHEMERAL_SYSTEM_PROMPT"] = existing + "\n\n" + topic
+            } else {
+                env["HERMES_EPHEMERAL_SYSTEM_PROMPT"] = topic
+            }
         }
         p.environment = env
 
