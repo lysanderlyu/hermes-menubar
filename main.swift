@@ -350,6 +350,11 @@ final class TabButton: NSButton {
 }
 
 final class ClickableTextView: NSTextView {
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        markInternalPasteboardWrite()
+    }
+
     private var bubbles: [ChatBubbleRange] = []
     private var contentBlocks: [ContentBlockRange] = []
 
@@ -3991,6 +3996,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard change != lastClipboardChangeCount else { return }
         lastClipboardChangeCount = change
         guard change != internalPasteboardChangeCount else { return }
+        // Copies made while HermesBar itself is focused come from its own text;
+        // don't echo them back into the composer.
+        if panel.isKeyWindow { return }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             attachFiles(urls)
             return
@@ -3998,6 +4006,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let imageURL = saveClipboardImage() {
             attachFiles([imageURL])
             return
+        }
+        if let text = pb.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            appendClipboardText(text)
+        }
+    }
+
+    private func appendClipboardText(_ text: String) {
+        let combined = inputField.stringValue + text
+        inputField.stringValue = combined
+        session.draft = combined
+        updateInputHeight()
+        updateSuggestions()
+        scheduleStateSave()
+        if let editor = inputField.currentEditor(), !isComposingInline {
+            editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
         }
     }
 
