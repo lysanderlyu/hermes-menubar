@@ -1661,6 +1661,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let alert = self?.activeApprovalAlert,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               let key = event.charactersIgnoringModifiers,
+               let number = Int(key), number >= 1, number <= alert.buttons.count {
+                let addedIndex = alert.buttons.count - number
+                if addedIndex >= 0, addedIndex < alert.buttons.count {
+                    alert.buttons[addedIndex].performClick(nil)
+                    return nil
+                }
+            }
             if let self, self.panel.isKeyWindow, !self.pendingApprovals.isEmpty,
                self.inputField.currentEditor() != nil,
                self.inputField.stringValue.isEmpty,
