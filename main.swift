@@ -26,6 +26,30 @@ struct PersistedPending: Codable {
     let attachmentPaths: [String]?
 }
 
+struct ActivityStep: Codable {
+    var kind: String
+    var title: String
+    var detail: String
+    var result: String?
+    var duration: Double?
+    var isError: Bool
+    var isRunning: Bool
+    var callID: String?
+
+    init(kind: String, title: String, detail: String = "", result: String? = nil,
+         duration: Double? = nil, isError: Bool = false, isRunning: Bool = false,
+         callID: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.result = result
+        self.duration = duration
+        self.isError = isError
+        self.isRunning = isRunning
+        self.callID = callID
+    }
+}
+
 struct PersistedSession: Codable {
     let sessionID: String?
     let conversation: [[String]]
@@ -34,6 +58,7 @@ struct PersistedSession: Codable {
     let attachmentMap: [String: [String]]?
     let pendingAttachments: [String]?
     let customTitle: String?
+    let activities: [String: [ActivityStep]]?
 }
 
 struct PersistedState: Codable {
@@ -550,6 +575,8 @@ final class SessionStore {
     var pendingAttachments: [URL] = []
     var customTitle: String?
     var unreadDone = false
+    var activities: [Int: [ActivityStep]] = [:]
+    var activityExpanded: [Int: Bool] = [:]
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -765,6 +792,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 item.pendingAttachments = (ps.pendingAttachments ?? []).map { URL(fileURLWithPath: $0) }
                 item.customTitle = ps.customTitle
+                if let acts = ps.activities {
+                    for (key, value) in acts {
+                        if let idx = Int(key) { item.activities[idx] = value }
+                    }
+                }
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
@@ -1010,6 +1042,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         item.messageAttachments = item.messageAttachments.filter {
             $0.key >= 0 && $0.key < item.conversation.count
         }
+        for (idx, var steps) in item.activities {
+            if idx < 0 || idx >= item.conversation.count {
+                item.activities.removeValue(forKey: idx)
+                continue
+            }
+            for i in steps.indices where steps[i].isRunning {
+                steps[i].isRunning = false
+            }
+            item.activities[idx] = steps
+        }
         let draft = item.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty, let last = item.conversation.last, last.0 == "user",
            last.1.trimmingCharacters(in: .whitespacesAndNewlines) == draft {
@@ -1095,13 +1137,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                  attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
             }
             let map = Dictionary(uniqueKeysWithValues: item.messageAttachments.map { (String($0.key), $0.value) })
+            let acts = item.activities.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.activities.map { (String($0.key), $0.value) })
             return PersistedSession(sessionID: item.sessionID,
                                     conversation: item.conversation.map { [$0.0, $0.1] },
                                     draft: item.draft,
                                     queued: pending.isEmpty ? nil : pending,
                                     attachmentMap: map.isEmpty ? nil : map,
                                     pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path },
-                                    customTitle: item.customTitle)
+                                    customTitle: item.customTitle,
+                                    activities: acts)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -2533,6 +2577,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         visibleAssistantText = ""
         conversation.append(("assistant", ""))
         activeAssistantIndex = conversation.count - 1
+        if let idx = activeAssistantIndex {
+            session.activities[idx] = []
+            session.activityExpanded.removeValue(forKey: idx)
+            messageRenderCache.removeValue(forKey: idx)
+        }
         renderTranscript()
         setRunning(true)
         runState = .running
@@ -2786,11 +2835,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 updateAssistantMessage()
             }
         case "tool.started":
-            if let tool = event["tool"] as? String, !suppressUI {
+            let tool = event["tool"] as? String ?? "tool"
+            let preview = event["preview"] as? String ?? ""
+            let callID = event["tool_call_id"] as? String
+            recordToolStarted(name: tool, preview: preview, callID: callID)
+            if !suppressUI {
                 statusLabel.stringValue = "Tool: \(tool)"
             }
-        case "tool.completed":
+        case "tool.completed", "tool.failed":
+            let tool = event["tool"] as? String ?? "tool"
+            let preview = event["preview"] as? String ?? ""
+            let callID = event["tool_call_id"] as? String
+            let duration = (event["duration"] as? NSNumber)?.doubleValue
+            let isError = (event["error"] as? Bool ?? false)
+                || (event["is_error"] as? Bool ?? false)
+                || name == "tool.failed"
+            recordToolCompleted(name: tool, callID: callID, duration: duration, isError: isError, preview: preview)
             if !suppressUI { statusLabel.stringValue = "Replying…" }
+        case "reasoning.available", "reasoning.delta":
+            if let text = (event["text"] as? String) ?? (event["delta"] as? String) {
+                recordReasoning(text)
+            }
         case "approval.request":
             presentApproval(event)
         case "approval.responded":
@@ -2809,6 +2874,114 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         default:
             break
         }
+    }
+
+    private func refreshActivityUI(messageIndex: Int) {
+        messageRenderCache.removeValue(forKey: messageIndex)
+        if !suppressUI {
+            renderTranscript()
+        }
+    }
+
+    private func activityDetail(from input: Any?) -> String? {
+        if let s = input as? String { return s }
+        if let dict = input as? [String: Any] {
+            for key in ["command", "cmd", "script", "query", "path", "url", "prompt", "text"] {
+                if let v = dict[key] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return v
+                }
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: dict),
+               let s = String(data: data, encoding: .utf8) {
+                return s
+            }
+        }
+        return nil
+    }
+
+    private func recordToolStarted(name: String, preview: String, callID: String?) {
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        var steps = session.activities[idx] ?? []
+        for i in steps.indices where steps[i].kind == "reasoning" && steps[i].isRunning {
+            steps[i].isRunning = false
+        }
+        let detail = String(preview.prefix(2000))
+        if let cid = callID, let p = steps.lastIndex(where: { $0.callID == cid && $0.kind == "tool" && $0.isRunning }) {
+            steps[p].detail = detail
+            steps[p].title = name
+        } else {
+            steps.append(ActivityStep(kind: "tool", title: name, detail: detail, isRunning: true, callID: callID))
+        }
+        session.activities[idx] = steps
+        refreshActivityUI(messageIndex: idx)
+    }
+
+    private func recordToolCompleted(name: String, callID: String?, duration: Double?,
+                                     isError: Bool, preview: String) {
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        var steps = session.activities[idx] ?? []
+        var pos: Int?
+        if let cid = callID {
+            pos = steps.lastIndex(where: { $0.callID == cid && $0.kind == "tool" })
+        }
+        if pos == nil {
+            pos = steps.lastIndex(where: { $0.kind == "tool" && $0.title == name && $0.isRunning })
+        }
+        let result = preview.isEmpty ? nil : String(preview.prefix(1000))
+        if let p = pos {
+            steps[p].isRunning = false
+            steps[p].isError = isError
+            steps[p].duration = duration
+            if let result = result { steps[p].result = result }
+        } else {
+            steps.append(ActivityStep(kind: "tool", title: name, detail: "",
+                                      result: result, duration: duration,
+                                      isError: isError, isRunning: false, callID: callID))
+        }
+        session.activities[idx] = steps
+        refreshActivityUI(messageIndex: idx)
+    }
+
+    private func recordReasoning(_ text: String) {
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var steps = session.activities[idx] ?? []
+        if let last = steps.indices.last, steps[last].kind == "reasoning" && steps[last].isRunning {
+            if clean.hasPrefix(steps[last].detail) {
+                steps[last].detail = String(clean.prefix(4000))
+            } else {
+                steps[last].detail = String((steps[last].detail + clean).prefix(4000))
+            }
+        } else {
+            steps.append(ActivityStep(kind: "reasoning", title: "Analysis", detail: String(clean.prefix(4000)), isRunning: true))
+        }
+        session.activities[idx] = steps
+        refreshActivityUI(messageIndex: idx)
+    }
+
+    private func finalizeActiveActivity(error: Bool) {
+        guard let idx = activeAssistantIndex, idx < conversation.count else { return }
+        guard var steps = session.activities[idx], !steps.isEmpty else { return }
+        for i in steps.indices where steps[i].isRunning {
+            steps[i].isRunning = false
+            if error { steps[i].isError = true }
+        }
+        session.activities[idx] = steps
+        messageRenderCache.removeValue(forKey: idx)
+    }
+
+    private func isActivityExpanded(_ index: Int, item: SessionStore) -> Bool {
+        if let flag = item.activityExpanded[index] { return flag }
+        return item.isRunning && item.activeAssistantIndex == index
+    }
+
+    private func toggleActivity(at index: Int) {
+        guard index >= 0, index < conversation.count else { return }
+        let expanded = isActivityExpanded(index, item: session)
+        session.activityExpanded[index] = !expanded
+        messageRenderCache.removeValue(forKey: index)
+        renderTranscript()
     }
 
     private func finishGatewayRun(status: RunState, message: String) {
@@ -2839,6 +3012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             runState = status
             notifyReplyIfNeeded(force: suppressUI)
         }
+        finalizeActiveActivity(error: runState == .failed)
         session.unreadDone = true
         activeAssistantIndex = nil
         activeRequest = nil
@@ -3063,6 +3237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.runState = .done
                 }
 
+                self.finalizeActiveActivity(error: self.runState == .failed)
                 self.session.unreadDone = true
                 self.process = nil
                 self.activeAssistantIndex = nil
@@ -3177,8 +3352,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if type == "text", let delta = obj["text"] as? String {
             assistantText += delta
             updateAssistantMessage()
-        } else if type == "tool_use", let name = obj["name"] as? String {
-            statusLabel.stringValue = "Tool: \(name)"
+        } else if type == "tool_use" {
+            let name = obj["name"] as? String ?? "tool"
+            let detail = activityDetail(from: obj["input"]) ?? (obj["preview"] as? String ?? "")
+            recordToolStarted(name: name, preview: detail, callID: obj["tool_call_id"] as? String)
+            if !suppressUI { statusLabel.stringValue = "Tool: \(name)" }
+        } else if type == "tool_result" {
+            let name = obj["name"] as? String ?? "tool"
+            let output = obj["output"] as? String ?? ""
+            let duration = (obj["duration_ms"] as? NSNumber).map { $0.doubleValue / 1000.0 }
+            recordToolCompleted(name: name, callID: obj["tool_call_id"] as? String,
+                                duration: duration, isError: obj["is_error"] as? Bool ?? false,
+                                preview: output)
+            if !suppressUI { statusLabel.stringValue = "Replying…" }
         } else if type == "result" {
             if let sid = obj["session_id"] as? String, !sid.isEmpty {
                 sessionID = sid
@@ -3418,6 +3604,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }.resume()
     }
 
+    private func compactActivityText(_ raw: String, limit: Int) -> String {
+        var s = raw.replacingOccurrences(of: "\n", with: " ")
+        while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > limit { return String(s.prefix(max(1, limit - 1))) + "…" }
+        return s
+    }
+
+    private func activityAttributedString(for index: Int, item: SessionStore,
+                                           bodyFont: NSFont, baseStyle: NSParagraphStyle) -> NSMutableAttributedString? {
+        let steps = item.activities[index] ?? []
+        let active = item.isRunning && item.activeAssistantIndex == index
+        if steps.isEmpty && !active { return nil }
+        let expanded = isActivityExpanded(index, item: item)
+        let style = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.paragraphSpacing = 1
+        style.paragraphSpacingBefore = 3
+        style.lineSpacing = 1
+        let small = max(10, bodyFont.pointSize - 1)
+        let headerFont = NSFont.systemFont(ofSize: small, weight: .semibold)
+        let bodySmall = NSFont.systemFont(ofSize: small)
+        let out = NSMutableAttributedString()
+        var header = expanded ? "▾ " : "▸ "
+        if steps.isEmpty {
+            header += "Working…"
+        } else {
+            header += "Task activity · \(steps.count) step\(steps.count == 1 ? "" : "s")"
+            if !expanded, let last = steps.last {
+                var summary = last.kind == "reasoning" ? "analysis" : last.title
+                if !last.detail.isEmpty {
+                    summary += ": " + compactActivityText(last.detail, limit: 70)
+                }
+                if last.isRunning {
+                    summary += " · running"
+                } else if last.isError {
+                    summary += " · failed"
+                } else if let d = last.duration, d > 0 {
+                    summary += String(format: " · %.1fs", d)
+                }
+                header += " · " + summary
+            }
+        }
+        out.append(NSAttributedString(string: header + "\n", attributes: [
+            .font: headerFont,
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: style
+        ]))
+        if expanded {
+            for step in steps {
+                let icon: String
+                let iconColor: NSColor
+                if step.kind == "reasoning" {
+                    icon = "◇"
+                    iconColor = NSColor.secondaryLabelColor
+                } else if step.isRunning {
+                    icon = "●"
+                    iconColor = .systemBlue
+                } else if step.isError {
+                    icon = "!"
+                    iconColor = .systemRed
+                } else {
+                    icon = "✓"
+                    iconColor = .systemGreen
+                }
+                let title = step.kind == "reasoning" ? "Analysis" : step.title
+                var line = title
+                let detail = compactActivityText(step.detail, limit: 320)
+                if !detail.isEmpty { line += " · " + detail }
+                if let d = step.duration, d > 0 {
+                    line += String(format: " · %.1fs", d)
+                }
+                if !step.isRunning && step.isError { line += " · failed" }
+                out.append(NSAttributedString(string: "\(icon) ", attributes: [
+                    .font: bodySmall,
+                    .foregroundColor: iconColor,
+                    .paragraphStyle: style
+                ]))
+                out.append(NSAttributedString(string: line + "\n", attributes: [
+                    .font: bodySmall,
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: style
+                ]))
+                if let result = step.result, !result.isEmpty {
+                    let compactResult = compactActivityText(result, limit: 240)
+                    if !compactResult.isEmpty {
+                        out.append(NSAttributedString(string: "   → " + compactResult + "\n", attributes: [
+                            .font: bodySmall,
+                            .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.85),
+                            .paragraphStyle: style
+                        ]))
+                    }
+                }
+            }
+        }
+        guard out.length > 0 else { return nil }
+        let full = NSRange(location: 0, length: out.length)
+        out.addAttribute(hermesContentBlockAttribute, value: true, range: full)
+        if let link = URL(string: "hermesbar-activity://toggle/\(index)") {
+            out.addAttribute(hermesContentBlockLinkAttribute, value: link, range: full)
+        }
+        return out
+    }
+
     private func renderTranscript() {
         guard !suppressUI else { return }
         let bodyFont = NSFont.systemFont(ofSize: fontSize)
@@ -3531,22 +3820,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             ]))
                         }
                     }
-                } else if isPlaceholder {
-                    let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
-                    block.append(NSAttributedString(string: "Replying…", attributes: [
-                        .font: italic,
-                        .foregroundColor: NSColor.secondaryLabelColor,
-                        .paragraphStyle: style
-                    ]))
                 } else {
                     block.append(NSAttributedString(string: label + "\n", attributes: [
                         .font: labelFont,
                         .foregroundColor: labelColor,
                         .paragraphStyle: style
                     ]))
-                    block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
-                                                        contentWidth: maxBubbleWidth - 24,
-                                                        maxImageWidth: maxBubbleWidth - 24))
+                    let activity = activityAttributedString(for: index, item: session, bodyFont: bodyFont, baseStyle: style)
+                    if let activity = activity {
+                        block.append(activity)
+                    }
+                    if isPlaceholder {
+                        if activity == nil {
+                            let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
+                            block.append(NSAttributedString(string: "Replying…", attributes: [
+                                .font: italic,
+                                .foregroundColor: NSColor.secondaryLabelColor,
+                                .paragraphStyle: style
+                            ]))
+                        }
+                    } else {
+                        block.append(renderAssistantContent(text, bodyFont: bodyFont, style: style,
+                                                            contentWidth: maxBubbleWidth - 24,
+                                                            maxImageWidth: maxBubbleWidth - 24))
+                    }
                 }
                 block.append(NSAttributedString(string: "\n\n", attributes: [
                     .font: bodyFont,
@@ -4223,6 +4520,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         guard let url = resolved else { return false }
+        if url.scheme?.lowercased() == "hermesbar-activity" {
+            if let idx = Int(url.lastPathComponent) {
+                toggleActivity(at: idx)
+            }
+            return true
+        }
         if url.isFileURL {
             let path = url.path
             if isImageFile(path), let image = loadLocalImage(path) {
