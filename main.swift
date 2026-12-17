@@ -711,6 +711,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var revealTimer: Timer? { get { session.revealTimer } set { session.revealTimer = newValue } }
     private var revealIndex: Int? { get { session.revealIndex } set { session.revealIndex = newValue } }
     private var activityRenderTimer: Timer?
+    private var workingDotsTimer: Timer?
+    private var workingDotsCount = 1
     private var activeRunID: String? { get { session.activeRunID } set { session.activeRunID = newValue } }
     private var gatewaySession: URLSession? { get { session.gatewaySession } set { session.gatewaySession = newValue } }
     private var gatewaySSEDelegate: GatewaySSEDelegate? { get { session.gatewaySSEDelegate } set { session.gatewaySSEDelegate = newValue } }
@@ -4651,7 +4653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let out = NSMutableAttributedString()
         var header = expanded ? "▾ " : "▸ "
         if steps.isEmpty {
-            header += "Working…"
+            header += "Working" + String(repeating: ".", count: workingDotsCount)
         } else {
             header += "Task activity · \(steps.count) step\(steps.count == 1 ? "" : "s")"
             if !expanded, let last = steps.last {
@@ -5997,8 +5999,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func startWorkingDotsTimer() {
+        guard workingDotsTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            guard let self, self.isRunning, !self.suppressUI else { return }
+            self.workingDotsCount = self.workingDotsCount >= 3 ? 1 : self.workingDotsCount + 1
+            if self.statusLabel.stringValue.hasPrefix("Replying") {
+                self.statusLabel.stringValue = "Replying" + String(repeating: ".", count: self.workingDotsCount)
+            }
+            if let idx = self.activeAssistantIndex, (self.session.activities[idx] ?? []).isEmpty {
+                self.renderTranscript()
+            }
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        workingDotsTimer = timer
+    }
+
+    private func stopWorkingDotsTimer() {
+        workingDotsTimer?.invalidate()
+        workingDotsTimer = nil
+    }
+
     private func setRunning(_ running: Bool) {
         isRunning = running
+        if running {
+            startWorkingDotsTimer()
+        } else {
+            stopWorkingDotsTimer()
+        }
         updateUnreadBadge()
         if suppressUI { return }
         sendButton.isEnabled = true
