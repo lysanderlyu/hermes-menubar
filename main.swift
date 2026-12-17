@@ -656,6 +656,14 @@ final class SessionStore {
     var gatewaySession: URLSession?
     var gatewaySSEDelegate: GatewaySSEDelegate?
     var gatewayRunFinished = false
+    var nativeBridgeProcess: Process?
+    var nativeBridgeInput: FileHandle?
+    var nativeBridgeOutput: Pipe?
+    var nativeBridgeError: Pipe?
+    var nativeBridgeBuffer = ""
+    var nativeBridgeErrorText = ""
+    var nativeBridgeMode = ""
+    var nativeBridgeTempFile: URL?
     var pendingApprovals: [[String: Any]] = []
     var lastProcessActivity = Date()
     var process: Process?
@@ -850,14 +858,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ?? "\(home)/.hermes/hermes-agent/.hermes/bin/hermes"
     }
 
-    private var nativeBridgeProcess: Process?
-    private var nativeBridgeInput: FileHandle?
-    private var nativeBridgeOutput: Pipe?
-    private var nativeBridgeError: Pipe?
-    private var nativeBridgeBuffer = ""
-    private var nativeBridgeErrorText = ""
-    private var nativeBridgeMode = ""
-    private var nativeBridgeTempFile: URL?
+    private var nativeBridgeProcess: Process? { get { session.nativeBridgeProcess } set { session.nativeBridgeProcess = newValue } }
+    private var nativeBridgeInput: FileHandle? { get { session.nativeBridgeInput } set { session.nativeBridgeInput = newValue } }
+    private var nativeBridgeOutput: Pipe? { get { session.nativeBridgeOutput } set { session.nativeBridgeOutput = newValue } }
+    private var nativeBridgeError: Pipe? { get { session.nativeBridgeError } set { session.nativeBridgeError = newValue } }
+    private var nativeBridgeBuffer: String { get { session.nativeBridgeBuffer } set { session.nativeBridgeBuffer = newValue } }
+    private var nativeBridgeErrorText: String { get { session.nativeBridgeErrorText } set { session.nativeBridgeErrorText = newValue } }
+    private var nativeBridgeMode: String { get { session.nativeBridgeMode } set { session.nativeBridgeMode = newValue } }
+    private var nativeBridgeTempFile: URL? { get { session.nativeBridgeTempFile } set { session.nativeBridgeTempFile = newValue } }
 
     private var hermesPythonPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
