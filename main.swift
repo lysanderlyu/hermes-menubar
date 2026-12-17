@@ -2816,6 +2816,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         hideSuggestions()
         saveState()
         renderTranscript()
+        requestTranscriptScrollToEnd()
         updateSessionTabs()
 
         if isRunning {
@@ -2844,6 +2845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             removeCachedMessage(idx)
         }
         renderTranscript()
+        requestTranscriptScrollToEnd()
         setRunning(true)
         runState = .running
         updateUnreadBadge()
@@ -3394,12 +3396,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func requestTranscriptScrollToEnd() {
-        if let scroll = transcriptScroll {
+        func scrollNow() {
+            guard let scroll = transcriptScroll else { return }
+            if let container = transcript.textContainer {
+                transcript.layoutManager?.ensureLayout(for: container)
+            }
+            transcript.sizeToFit()
             let clip = scroll.contentView
             let maxY = max(0, transcript.frame.height - clip.bounds.height)
             scrollTargetY = maxY
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: maxY))
+            scroll.reflectScrolledClipView(clip)
         }
-        transcript.scrollToEndOfDocument(nil)
+        scrollNow()
+        DispatchQueue.main.async { [weak self] in
+            self?.transcript.layoutSubtreeIfNeeded()
+            scrollNow()
+        }
     }
 
     private func respondToInlineApproval(_ choice: String) {
