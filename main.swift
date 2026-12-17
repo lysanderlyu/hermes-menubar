@@ -67,6 +67,7 @@ struct PersistedSession: Codable {
     let responseDurations: [String: Double]?
     let scrollOffset: Double?
     let scrollAtBottom: Bool?
+    let messageTimes: [String: Double]?
 }
 
 struct PersistedState: Codable {
@@ -600,8 +601,18 @@ final class SessionStore {
     var activityExpanded: [Int: Bool] = [:]
     var responseStartedAt: [Int: Date] = [:]
     var responseDurations: [Int: Double] = [:]
+    var messageTimes: [Int: Date] = [:]
     var scrollOffset: CGFloat?
     var scrollAtBottom = true
+
+    func removeMessageTime(at idx: Int) {
+        messageTimes.removeValue(forKey: idx)
+        var shifted: [Int: Date] = [:]
+        for (key, value) in messageTimes {
+            shifted[key > idx ? key - 1 : key] = value
+        }
+        messageTimes = shifted
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -648,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var pendingApprovals: [[String: Any]] { get { session.pendingApprovals } set { session.pendingApprovals = newValue } }
     private var lastProcessActivity: Date { get { session.lastProcessActivity } set { session.lastProcessActivity = newValue } }
     private var messageAttachments: [Int: [String]] { get { session.messageAttachments } set { session.messageAttachments = newValue } }
+    private var messageTimes: [Int: Date] { get { session.messageTimes } set { session.messageTimes = newValue } }
 
     private var attachments: [URL] = []
     private var previousApp: NSRunningApplication?
@@ -922,6 +934,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         if let idx = Int(key) { item.responseDurations[idx] = value }
                     }
                 }
+                if let times = ps.messageTimes {
+                    for (key, value) in times {
+                        if let idx = Int(key) { item.messageTimes[idx] = Date(timeIntervalSince1970: value) }
+                    }
+                }
                 if let offset = ps.scrollOffset { item.scrollOffset = CGFloat(offset) }
                 if let atBottom = ps.scrollAtBottom { item.scrollAtBottom = atBottom }
                 return item
@@ -1172,6 +1189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         item.messageAttachments = item.messageAttachments.filter {
             $0.key >= 0 && $0.key < item.conversation.count
         }
+        item.messageTimes = item.messageTimes.filter {
+            $0.key >= 0 && $0.key < item.conversation.count
+        }
         for (idx, var steps) in item.activities {
             if idx < 0 || idx >= item.conversation.count {
                 item.activities.removeValue(forKey: idx)
@@ -1197,6 +1217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let req = queuedRequests.removeFirst()
         let idx = conversation.count
         conversation.append(("user", req.userVisible))
+        session.messageTimes[idx] = Date()
         if !req.attachmentPaths.isEmpty {
             messageAttachments[idx] = req.attachmentPaths
         }
@@ -1281,6 +1302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let map = Dictionary(uniqueKeysWithValues: item.messageAttachments.map { (String($0.key), $0.value) })
             let acts = item.activities.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.activities.map { (String($0.key), $0.value) })
             let durations = item.responseDurations.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.responseDurations.map { (String($0.key), $0.value) })
+            let times = item.messageTimes.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.messageTimes.map { (String($0.key), $0.value.timeIntervalSince1970) })
             return PersistedSession(sessionID: item.sessionID,
                                     conversation: item.conversation.map { [$0.0, $0.1] },
                                     draft: item.draft,
@@ -1291,7 +1313,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     activities: acts,
                                     responseDurations: durations,
                                     scrollOffset: item.scrollOffset.map { Double($0) },
-                                    scrollAtBottom: item.scrollAtBottom)
+                                    scrollAtBottom: item.scrollAtBottom,
+                                    messageTimes: times)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -1918,6 +1941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == last.userVisible }) {
             conversation.remove(at: idx)
             messageAttachments.removeValue(forKey: idx)
+            session.removeMessageTime(at: idx)
         }
         updateQueueStatus()
         saveState()
@@ -1932,6 +1956,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let idx = conversation.lastIndex(where: { $0.0 == "user" && $0.1 == req.userVisible }) {
                 conversation.remove(at: idx)
                 messageAttachments.removeValue(forKey: idx)
+                session.removeMessageTime(at: idx)
             }
         }
         updateQueueStatus()
@@ -2426,6 +2451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !isRunning else { return }
         conversation.removeAll()
         messageAttachments.removeAll()
+        messageTimes.removeAll()
         clearMessageRenderCache()
         activeAssistantIndex = nil
         stopRevealTimer()
@@ -2466,6 +2492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             sessionID = nil
             conversation.removeAll()
             messageAttachments.removeAll()
+            messageTimes.removeAll()
             clearMessageRenderCache()
             stopRevealTimer()
             revealIndex = nil
@@ -2731,6 +2758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         let userIndex = conversation.count
         conversation.append(("user", request.userVisible))
+        session.messageTimes[userIndex] = Date()
         if !attachmentPaths.isEmpty {
             messageAttachments[userIndex] = attachmentPaths
         }
@@ -2764,6 +2792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         conversation.append(("assistant", ""))
         activeAssistantIndex = conversation.count - 1
         if let idx = activeAssistantIndex {
+            session.messageTimes[idx] = Date()
             session.activities[idx] = []
             session.activityExpanded.removeValue(forKey: idx)
             session.responseStartedAt[idx] = Date()
@@ -3210,6 +3239,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.responseDurations[idx] = max(0, Date().timeIntervalSince(start))
             removeCachedMessage(idx)
         }
+    }
+
+    private let messageTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private let messageDateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    private let messageFullDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private func formatMessageTime(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let now = Date()
+        if calendar.isDate(date, inSameDayAs: now) {
+            return messageTimeFormatter.string(from: date)
+        }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return messageDateTimeFormatter.string(from: date)
+        }
+        return messageFullDateFormatter.string(from: date)
     }
 
     private func formatElapsed(_ seconds: Double) -> String {
@@ -4605,6 +4667,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .foregroundColor: labelColor,
             .paragraphStyle: style
         ])
+        if let time = item.messageTimes[index] {
+            labelLine.append(NSAttributedString(string: "  ·  " + formatMessageTime(time), attributes: [
+                .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: style
+            ]))
+        }
         if let elapsed = item.responseDurations[index] {
             labelLine.append(NSAttributedString(string: "  ·  Total " + formatElapsed(elapsed), attributes: [
                 .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
@@ -4891,11 +4960,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let block = NSMutableAttributedString()
                 var localBlocks: [NSRange] = []
                 if isUser {
-                    block.append(NSAttributedString(string: label + "\n", attributes: [
+                    let userHeader = NSMutableAttributedString(string: label, attributes: [
+                        .font: labelFont,
+                        .foregroundColor: labelColor,
+                        .paragraphStyle: style
+                    ])
+                    if let time = session.messageTimes[index] {
+                        userHeader.append(NSAttributedString(string: "  ·  " + formatMessageTime(time), attributes: [
+                            .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular),
+                            .foregroundColor: NSColor.white.withAlphaComponent(0.62),
+                            .paragraphStyle: style
+                        ]))
+                    }
+                    userHeader.append(NSAttributedString(string: "\n", attributes: [
                         .font: labelFont,
                         .foregroundColor: labelColor,
                         .paragraphStyle: style
                     ]))
+                    block.append(userHeader)
                     if !text.isEmpty {
                         block.append(NSAttributedString(string: text, attributes: [
                             .font: bodyFont,
