@@ -5,6 +5,7 @@ import ServiceManagement
 import UniformTypeIdentifiers
 import Speech
 import AVFoundation
+import ImageIO
 
 final class HermesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -652,8 +653,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var gatewayAPIKey = ""
     private var activeApprovalAlert: NSAlert?
     private var closingApproval = false
-    private var localImageCache: [String: NSImage] = [:]
-    private var remoteImageCache: [String: NSImage] = [:]
+    private let localImageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 32
+        return cache
+    }()
+    private let remoteImageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 32
+        return cache
+    }()
+    private var currentMessageCacheImages = true
+    private let messageRenderCacheMaxWeight = 12_000
+    private let localImageCacheMaxMessageChars = 2_000
     private var remoteImageLoading: Set<String> = []
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
@@ -3675,10 +3689,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return ["png", "jpg", "jpeg", "webp", "heic", "gif", "bmp", "tiff"].contains(ext)
     }
 
-    private func loadLocalImage(_ path: String) -> NSImage? {
-        if let cached = localImageCache[path] { return cached }
+    private func messageCacheWeight(text: String, attachmentCount: Int) -> Int {
+        let markdownImages = max(0, text.components(separatedBy: "![").count - 1)
+        return text.utf16.count + (attachmentCount + markdownImages) * 4_000
+    }
+
+    private func shouldCacheMessageRender(_ text: String, attachmentCount: Int) -> Bool {
+        messageCacheWeight(text: text, attachmentCount: attachmentCount) <= messageRenderCacheMaxWeight
+    }
+
+    private func shouldCacheLocalImage(messageText: String, attachmentCount: Int) -> Bool {
+        messageText.utf16.count <= localImageCacheMaxMessageChars && attachmentCount <= 2
+    }
+
+    private func imagePixelCost(_ image: NSImage) -> Int {
+        let pixels = max(1.0, image.size.width * image.size.height)
+        return max(1, Int(pixels * 4.0))
+    }
+
+    private func loadLocalImage(_ path: String, cache: Bool = true) -> NSImage? {
+        if cache, let cached = localImageCache.object(forKey: path as NSString) { return cached }
         guard let image = NSImage(contentsOfFile: path) else { return nil }
-        localImageCache[path] = image
+        if cache {
+            localImageCache.setObject(image, forKey: path as NSString, cost: imagePixelCost(image))
+        }
+        return image
+    }
+
+    private func loadDisplayImage(_ path: String, maxPixelSize: CGFloat, cache: Bool) -> NSImage? {
+        let key = "\(path)#\(Int(maxPixelSize))" as NSString
+        if cache, let cached = localImageCache.object(forKey: key) { return cached }
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return loadLocalImage(path, cache: false)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return loadLocalImage(path, cache: false)
+        }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+        if cache {
+            localImageCache.setObject(image, forKey: key, cost: imagePixelCost(image))
+        }
         return image
     }
 
@@ -3718,7 +3775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func fetchRemoteImage(_ urlString: String) {
         guard !remoteImageLoading.contains(urlString),
-              remoteImageCache[urlString] == nil,
+              remoteImageCache.object(forKey: urlString as NSString) == nil,
               !remoteImageFailed.contains(urlString),
               let url = URL(string: urlString) else { return }
         remoteImageLoading.insert(urlString)
@@ -3727,7 +3784,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard let self else { return }
                 self.remoteImageLoading.remove(urlString)
                 if let data = data, let image = NSImage(data: data) {
-                    self.remoteImageCache[urlString] = image
+                    self.remoteImageCache.setObject(image, forKey: urlString as NSString, cost: self.imagePixelCost(image))
                 } else {
                     self.remoteImageFailed.insert(urlString)
                 }
@@ -3916,6 +3973,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let activity = activity {
             block.append(activity)
         }
+        let markdownImageCount = max(0, text.components(separatedBy: "![").count - 1)
+        currentMessageCacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: markdownImageCount)
         if isPlaceholder {
             if activity == nil {
                 let italic = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
@@ -4079,7 +4138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if !isUser && text.isEmpty && !isPlaceholder { continue }
                 let files = isUser ? (messageAttachments[index] ?? []) : []
                 let attachmentKey = files.joined(separator: "|")
-                if let cached = messageRenderCache[index],
+                let cacheMessage = shouldCacheMessageRender(text, attachmentCount: files.count)
+                if cacheMessage, let cached = messageRenderCache[index],
                    cached.role == role,
                    cached.text == text,
                    cached.fontSize == fontSize,
@@ -4129,9 +4189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             .paragraphStyle: style
                         ]))
                     }
+                    let cacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: files.count)
                     for path in files {
                         let url = URL(fileURLWithPath: path)
-                        if isImageFile(path), let image = loadLocalImage(path) {
+                        if isImageFile(path), let image = loadDisplayImage(path, maxPixelSize: 400, cache: cacheImages) {
                             block.append(NSAttributedString(string: "\n", attributes: [
                                 .font: bodyFont,
                                 .paragraphStyle: style
@@ -4192,7 +4253,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                                    isUser: isUser, isPlaceholder: isPlaceholder,
                                                    minWidth: wide ? maxBubbleWidth : 0))
                 }
-                messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, usableWidth, block, localBlocks)
+                if cacheMessage {
+                    messageRenderCache[index] = (role, text, fontSize, isPlaceholder, attachmentKey, usableWidth, block, localBlocks)
+                } else {
+                    messageRenderCache.removeValue(forKey: index)
+                }
             }
         }
         let shouldStickToBottom: Bool = {
@@ -4383,7 +4448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         style.headIndent = headIndent
         style.tailIndent = tailIndent
         if target.hasPrefix("http://") || target.hasPrefix("https://") {
-            if let image = remoteImageCache[target], let url = URL(string: target) {
+            if let image = remoteImageCache.object(forKey: target as NSString), let url = URL(string: target) {
                 return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260, linkURL: url,
                                              alignment: alignment, headIndent: headIndent, tailIndent: tailIndent)
             }
@@ -4407,7 +4472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if path.hasPrefix("~") {
             path = (path as NSString).expandingTildeInPath
         }
-        if let image = loadLocalImage(path) {
+        if let image = loadDisplayImage(path, maxPixelSize: 680, cache: currentMessageCacheImages) {
             return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260,
                                          linkURL: URL(fileURLWithPath: path), alignment: alignment,
                                          headIndent: headIndent, tailIndent: tailIndent)
@@ -4870,7 +4935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return false
         }
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            if let image = remoteImageCache[url.absoluteString] {
+            if let image = remoteImageCache.object(forKey: url.absoluteString as NSString) {
                 showImagePreview(image: image, title: url.lastPathComponent)
                 return true
             }
