@@ -601,7 +601,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var transcriptScroll: NSScrollView!
     private var inputField: NSTextField!
     private var sendButton: NSButton!
-    private var attachButton: NSButton!
     private var stateSaveTimer: Timer?
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
@@ -1533,10 +1532,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         attachmentBar.isHidden = true
         attachmentBar.translatesAutoresizingMaskIntoConstraints = false
 
-        attachButton = NSButton(image: NSImage(systemSymbolName: "paperclip", accessibilityDescription: "Attach")!, target: self, action: #selector(chooseAttachments))
-        attachButton.bezelStyle = .rounded
-        attachButton.toolTip = "Attach files"
-        attachButton.setButtonType(.momentaryPushIn)
 
 
         inputField = NSTextField()
@@ -1557,7 +1552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         sendButton.keyEquivalent = "\r"
         sendButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let inputStack = NSStackView(views: [attachButton, inputField, sendButton])
+        let inputStack = NSStackView(views: [inputField, sendButton])
         inputStack.orientation = .horizontal
         inputStack.alignment = .centerY
         inputStack.spacing = 6
@@ -5577,7 +5572,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if suppressUI { return }
         sendButton.isEnabled = true
         inputField.isEnabled = true
-        attachButton.isEnabled = true
         if !running && panel.isKeyWindow && inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
