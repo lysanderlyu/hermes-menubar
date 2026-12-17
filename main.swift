@@ -1434,9 +1434,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
-        let headerStack = NSStackView(views: [tokenLabel, statusLabel])
+        let headerSpacer = NSView()
+        headerSpacer.translatesAutoresizingMaskIntoConstraints = false
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let headerStack = NSStackView(views: [statusLabel, headerSpacer, tokenLabel])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
+        headerStack.distribution = .fill
         headerStack.spacing = 8
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
