@@ -2461,7 +2461,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             inputSourceToRestore = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
         }
-        positionPanel()
+        if savedPanelFrame() == nil {
+            positionPanel()
+        }
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self] in
