@@ -225,6 +225,7 @@ struct ChatBubbleRange {
     let isUser: Bool
     let isPlaceholder: Bool
     var minWidth: CGFloat = 0
+    var messageIndex: Int = -1
 }
 
 struct ContentBlockRange {
@@ -626,17 +627,53 @@ final class ClickableTextView: NSTextView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let url = fileURL(at: event) else { return super.menu(for: event) }
+        let base = super.menu(for: event)
+        var extra: [NSMenuItem] = []
+        if let bubble = bubble(at: event), bubble.messageIndex >= 0,
+           let d = delegate as? AppDelegate, d.canQuoteMessage(bubble.messageIndex) {
+            let title = bubble.isUser ? "Quote Message" : "Quote Reply"
+            let quoteItem = NSMenuItem(title: title, action: #selector(quoteBubble(_:)), keyEquivalent: "")
+            quoteItem.target = self
+            quoteItem.representedObject = bubble.messageIndex
+            extra.append(quoteItem)
+        }
+        if let url = fileURL(at: event) {
+            let pathItem = NSMenuItem(title: "Copy Absolute Path", action: #selector(copyAbsolutePath(_:)), keyEquivalent: "")
+            pathItem.target = self
+            pathItem.representedObject = url
+            extra.append(pathItem)
+            let fileItem = NSMenuItem(title: "Copy File", action: #selector(copyFile(_:)), keyEquivalent: "")
+            fileItem.target = self
+            fileItem.representedObject = url
+            extra.append(fileItem)
+        }
+        guard !extra.isEmpty else { return base }
         let menu = NSMenu()
-        let pathItem = NSMenuItem(title: "Copy Absolute Path", action: #selector(copyAbsolutePath(_:)), keyEquivalent: "")
-        pathItem.target = self
-        pathItem.representedObject = url
-        menu.addItem(pathItem)
-        let fileItem = NSMenuItem(title: "Copy File", action: #selector(copyFile(_:)), keyEquivalent: "")
-        fileItem.target = self
-        fileItem.representedObject = url
-        menu.addItem(fileItem)
+        for item in extra { menu.addItem(item) }
+        if let base = base, !base.items.isEmpty {
+            menu.addItem(.separator())
+            for item in base.items {
+                base.removeItem(item)
+                menu.addItem(item)
+            }
+        }
         return menu
+    }
+
+    private func bubble(at event: NSEvent) -> ChatBubbleRange? {
+        guard let lm = layoutManager, let tc = textContainer,
+              let storage = textStorage, storage.length > 0 else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let idx = lm.characterIndex(for: containerPoint, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard idx >= 0, idx < storage.length else { return nil }
+        return bubbles.first { NSLocationInRange(idx, $0.range) }
+    }
+
+    @objc private func quoteBubble(_ sender: NSMenuItem) {
+        guard let idx = sender.representedObject as? Int,
+              let d = delegate as? AppDelegate else { return }
+        d.quoteMessage(at: idx)
     }
 
     @objc private func copyAbsolutePath(_ sender: NSMenuItem) {
@@ -3134,6 +3171,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pb.setString(last.1, forType: .string)
         markInternalPasteboardWrite(pb)
         statusLabel.stringValue = "Copied last reply"
+    }
+
+    func canQuoteMessage(_ index: Int) -> Bool {
+        guard index >= 0, index < conversation.count else { return false }
+        let (role, text) = conversation[index]
+        return (role == "user" || role == "assistant")
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func quoteMessage(at index: Int) {
+        guard canQuoteMessage(index) else { return }
+        var text = conversation[index].1
+        let selected = transcript.selectedRange()
+        if selected.length > 0, let storage = transcript.textStorage,
+           selected.location + selected.length <= storage.length {
+            let sel = (storage.string as NSString).substring(with: selected)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sel.isEmpty { text = sel }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = 500
+        var snippet = String(trimmed.prefix(limit))
+        if trimmed.count > limit { snippet += "…" }
+        let quoted = snippet
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "> " + $0 }
+            .joined(separator: "\n")
+        let existing = inputField.stringValue
+        if existing.isEmpty {
+            inputField.stringValue = quoted + "\n\n"
+        } else {
+            let sep = existing.hasSuffix("\n") ? "" : "\n"
+            inputField.stringValue = existing + sep + quoted + "\n\n"
+        }
+        syncActiveUIState()
+        updateInputHeight()
+        scheduleStateSave()
+        panel.makeFirstResponder(inputField)
+        if let editor = inputField.currentEditor() {
+            let end = (inputField.stringValue as NSString).length
+            editor.selectedRange = NSRange(location: end, length: 0)
+        }
+        statusLabel.stringValue = "Quoted"
     }
 
     private func updateAttachmentLabel() {
@@ -6165,7 +6246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let wide = text.contains("```") || text.contains("|")
             newBubbles.append(ChatBubbleRange(range: NSRange(location: streamPrefixLength, length: bubbleLength),
                                               isUser: false, isPlaceholder: isPlaceholder,
-                                              minWidth: wide ? maxBubbleWidth : 0))
+                                              minWidth: wide ? maxBubbleWidth : 0,
+                                              messageIndex: idx))
         }
         var newBlocks = streamPrefixContentBlocks
         for r in localBlocks {
@@ -6328,7 +6410,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let wide = !isUser && (text.contains("```") || text.contains("|"))
                         bubbles.append(ChatBubbleRange(range: NSRange(location: start, length: bubbleLength),
                                                        isUser: isUser, isPlaceholder: isPlaceholder,
-                                                       minWidth: wide ? maxBubbleWidth : 0))
+                                                       minWidth: wide ? maxBubbleWidth : 0,
+                                                       messageIndex: index))
                     }
                     continue
                 }
@@ -6448,7 +6531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     let wide = !isUser && (text.contains("```") || text.contains("|"))
                     bubbles.append(ChatBubbleRange(range: NSRange(location: start, length: bubbleLength),
                                                    isUser: isUser, isPlaceholder: isPlaceholder,
-                                                   minWidth: wide ? maxBubbleWidth : 0))
+                                                   minWidth: wide ? maxBubbleWidth : 0,
+                                                   messageIndex: index))
                 }
                 if cacheMessage {
                     removeCachedMessage(index)
