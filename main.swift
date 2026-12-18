@@ -704,6 +704,7 @@ final class SessionStore {
     var nativeBridgeErrorText = ""
     var nativeBridgeMode = ""
     var nativeBridgeTempFile: URL?
+    var silentSlash = false
     var pendingApprovals: [[String: Any]] = []
     var pendingClarifies: [[String: Any]] = []
     var lastProcessActivity = Date()
@@ -743,6 +744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var inputField: NSTextField!
     private var sendButton: NSButton!
     private var stateSaveTimer: Timer?
+    private var dailyResetTimer: Timer?
     private let stateSaveQueue = DispatchQueue(label: "com.lysander.hermesbar.state-save", qos: .utility)
     private var headerLabel: NSTextField!
     private var statusLabel: NSTextField!
@@ -785,6 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var lastProcessActivity: Date { get { session.lastProcessActivity } set { session.lastProcessActivity = newValue } }
     private var messageAttachments: [Int: [String]] { get { session.messageAttachments } set { session.messageAttachments = newValue } }
     private var messageTimes: [Int: Date] { get { session.messageTimes } set { session.messageTimes = newValue } }
+    private var silentSlash: Bool { get { session.silentSlash } set { session.silentSlash = newValue } }
 
     private var attachments: [URL] = []
     private var previousApp: NSRunningApplication?
@@ -1033,6 +1036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         startClipboardMonitor()
         startStaleSessionCleanup()
         startUsageMonitor()
+        startDailyTopicReset()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -3501,6 +3505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.nativeBridgeOutput = nil
                     self.nativeBridgeError = nil
                     self.nativeBridgeMode = ""
+                    self.silentSlash = false
                     if self.isRunning && !self.gatewayRunFinished {
                         if self.interruptedRequest {
                             self.finishGatewayRun(status: .stopped, message: "Interrupted")
@@ -3543,6 +3548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         nativeBridgeOutput = nil
         nativeBridgeError = nil
         nativeBridgeMode = ""
+        silentSlash = false
         if let tmp = nativeBridgeTempFile {
             try? FileManager.default.removeItem(at: tmp)
             nativeBridgeTempFile = nil
@@ -3567,10 +3573,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         case "local.output":
             if let text = event["text"] as? String {
-                if !assistantText.isEmpty { assistantText += "\n" }
-                assistantText += text
-                updateAssistantMessage()
-                if !suppressUI { statusLabel.stringValue = "Running command…" }
+                if session.silentSlash {
+                    logBridgeError("daily-topic-reset: " + text)
+                } else {
+                    if !assistantText.isEmpty { assistantText += "\n" }
+                    assistantText += text
+                    updateAssistantMessage()
+                    if !suppressUI { statusLabel.stringValue = "Running command…" }
+                }
             }
         case "title":
             if let title = event["title"] as? String, !title.isEmpty {
@@ -4819,6 +4829,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scheduleStateSave()
         if let editor = inputField.currentEditor(), !isComposingInline {
             editor.selectedRange = NSRange(location: (combined as NSString).length, length: 0)
+        }
+    }
+
+    /// Daily 04:00 topic-only rollover: each tab with activity since the last boundary is
+    /// compressed into a summary focused on its tab title, so the gateway rotates it to a
+    /// fresh session that keeps only topic-relevant context.
+    private func startDailyTopicReset() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(workspaceDidWake(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        scheduleDailyResetTimer()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.maybeRunDailyTopicReset()
+        }
+    }
+
+    private func scheduleDailyResetTimer() {
+        dailyResetTimer?.invalidate()
+        let cal = Calendar.current
+        var comps = cal.dateComponents([.year, .month, .day], from: Date())
+        comps.hour = 4
+        comps.minute = 0
+        comps.second = 5
+        var fire = cal.date(from: comps) ?? Date()
+        if fire <= Date() {
+            fire = cal.date(byAdding: .day, value: 1, to: fire) ?? Date()
+        }
+        let timer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            self?.maybeRunDailyTopicReset()
+            self?.scheduleDailyResetTimer()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dailyResetTimer = timer
+    }
+
+    @objc private func workspaceDidWake(_ notification: Notification) {
+        maybeRunDailyTopicReset()
+    }
+
+    private func lastDailyResetBoundary() -> Date {
+        let cal = Calendar.current
+        var comps = cal.dateComponents([.year, .month, .day], from: Date())
+        comps.hour = 4
+        comps.minute = 0
+        comps.second = 0
+        var boundary = cal.date(from: comps) ?? Date()
+        if boundary > Date() {
+            boundary = cal.date(byAdding: .day, value: -1, to: boundary) ?? boundary
+        }
+        return boundary
+    }
+
+    private func maybeRunDailyTopicReset() {
+        let boundary = lastDailyResetBoundary()
+        let key = "HermesBarDailyResetStamp"
+        let lastStamp = UserDefaults.standard.double(forKey: key)
+        if lastStamp >= boundary.timeIntervalSince1970 { return }
+        UserDefaults.standard.set(boundary.timeIntervalSince1970, forKey: key)
+        // Tabs with activity in the window since the previous boundary (or since the last
+        // run, when the app missed several days while asleep/closed).
+        var windowStart = Calendar.current.date(byAdding: .day, value: -1, to: boundary) ?? boundary
+        if lastStamp > 0 && lastStamp < windowStart.timeIntervalSince1970 {
+            windowStart = Date(timeIntervalSince1970: lastStamp)
+        }
+        var delay = 0.0
+        for tab in sessions {
+            guard let sid = tab.sessionID, sid.hasPrefix("local-") else { continue }
+            guard !tab.isRunning, tab.nativeBridgeProcess == nil else { continue }
+            let hasUser = tab.conversation.contains {
+                $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            guard hasUser else { continue }
+            let activeInWindow = tab.messageTimes.isEmpty
+                || tab.messageTimes.values.contains(where: { $0 >= windowStart })
+            guard activeInWindow else { continue }
+            let topic = (tab.customTitle ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            let command = topic.isEmpty
+                ? "/compress"
+                : "/compress 只保留与主题「\(topic)」相关的上下文；与主题无关的内容全部丢弃，不要写入摘要。"
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tab] in
+                guard let self, let tab, !tab.isRunning, tab.nativeBridgeProcess == nil else { return }
+                self.withSession(tab) {
+                    self.startNativeBridge(mode: "slash", sessionID: sid, text: nil, command: command)
+                    self.session.silentSlash = true
+                }
+            }
+            delay += 3.0
         }
     }
 
