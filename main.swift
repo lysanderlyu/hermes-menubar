@@ -2860,6 +2860,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         session.pendingAttachments = attachments
     }
 
+    private func confirmEndSession() -> Bool {
+        let alert = NSAlert()
+        let topic = (session.customTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        alert.messageText = topic.isEmpty ? "End current session?" : "End session “\(topic)”?"
+        alert.informativeText = "History stays in this tab. A fresh session starts with the tab topic as context."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "End Session")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     /// Ctrl+E: end the current gateway session (history kept in this tab), note the event in
     /// the transcript, and rotate the tab onto a fresh session seeded with only the tab topic.
     private func endSessionAndStartFresh() {
@@ -2867,6 +2879,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Cannot end a running session"
             return
         }
+        guard confirmEndSession() else { return }
         finishReveal()
         stopWatchdog()
         let oldSID = sessionID
