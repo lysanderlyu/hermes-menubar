@@ -77,7 +77,7 @@ The app is installed to `/Applications/HermesBar.app` when that folder is writab
 | Send | `Enter` |
 | Font size | `Cmd+=` / `Cmd+-` |
 | New session | `Cmd+T` / `Option+T` |
-| Compress session | `Cmd+N` |
+| Compress session | `Cmd+N` / `Ctrl+N` |
 | Close tab | `Cmd+W` |
 | Attach files | Paperclip button |
 

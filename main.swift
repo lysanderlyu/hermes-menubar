@@ -2045,6 +2045,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.interruptCurrentRequest()
                 return nil
             }
+            if event.modifierFlags.contains(.control),
+               !event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "n",
+               self?.panel.isKeyWindow == true {
+                self?.compressCurrentSession()
+                return nil
+            }
             if event.modifierFlags.contains(.option),
                event.keyCode == 0,
                self?.panel.isKeyWindow == true {
