@@ -196,6 +196,30 @@ async def _stdin_commands(client, sid, state):
                 emit({"event": "local.error", "text": "stop failed: %s" % exc})
 
 
+async def _drive_turn(client, sid, text):
+    """Submit one turn on *sid* and stream its gateway events until it is terminal."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    terminal = asyncio.Event()
+    state = {}
+    consumer = asyncio.create_task(_emit_gateway_events(client, sid, terminal))
+    reader = asyncio.create_task(_stdin_commands(client, sid, state))
+    try:
+        await client.rpc("prompt.submit", session_id=sid, input_id=uuid.uuid4().hex, text=text)
+        await terminal.wait()
+    except GatewayRPCError as exc:
+        emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
+    except Exception as exc:
+        emit({"event": "run.failed", "error": str(exc)})
+    finally:
+        for task in (consumer, reader):
+            task.cancel()
+        for task in (consumer, reader):
+            try:
+                await task
+            except BaseException:
+                pass
+
+
 async def run_turn(args):
     from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
     with open(args.input_file, "r", encoding="utf-8") as fh:
@@ -213,25 +237,7 @@ async def run_turn(args):
         except GatewayRPCError as exc:
             emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
             return
-        terminal = asyncio.Event()
-        state = {}
-        consumer = asyncio.create_task(_emit_gateway_events(client, sid, terminal))
-        reader = asyncio.create_task(_stdin_commands(client, sid, state))
-        try:
-            await client.rpc("prompt.submit", session_id=sid, input_id=uuid.uuid4().hex, text=text)
-            await terminal.wait()
-        except GatewayRPCError as exc:
-            emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
-        except Exception as exc:
-            emit({"event": "run.failed", "error": str(exc)})
-        finally:
-            for task in (consumer, reader):
-                task.cancel()
-            for task in (consumer, reader):
-                try:
-                    await task
-                except BaseException:
-                    pass
+        await _drive_turn(client, sid, text)
 
 
 def _parse_compress_args(rest):
@@ -341,9 +347,19 @@ async def run_slash(args):
             else:
                 command = name + ((" " + rest) if rest else "")
                 reply = await client.rpc("slash.exec", session_id=sid, command=command)
+                if (isinstance(reply, dict) and reply.get("type") in ("send", "skill")
+                        and isinstance(reply.get("message"), str) and reply["message"].strip()):
+                    # Prompt/skill commands (/learn, /plan, /init, /moa, /blueprint, skill
+                    # slash commands): the gateway hands back the rewritten prompt for the
+                    # client to submit as this conversation's next turn. Drive that turn here
+                    # so the tab streams it like any other reply.
+                    if reply.get("notice"):
+                        emit({"event": "local.output", "text": str(reply["notice"])})
+                    await _drive_turn(client, sid, reply["message"])
+                    return
                 if isinstance(reply, dict):
                     text = reply.get("output") or reply.get("notice") or reply.get("message")
-                    if not text and reply.get("type") in ("send", "skill"):
+                    if not text:
                         text = reply.get("display") or ("/%s: use the composer to submit." % name)
                     if not text:
                         text = json.dumps(reply, ensure_ascii=False)

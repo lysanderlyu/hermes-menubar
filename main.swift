@@ -3076,6 +3076,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
+        // Hermes' /new and /reset: a fresh conversation, which HermesBar models as a new tab.
+        let slashText = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if (slashText == "/new" || slashText == "/reset") && attachments.isEmpty {
+            inputField.stringValue = ""
+            hideSuggestions()
+            if isRunning {
+                statusLabel.stringValue = "Cannot start a new chat while replying"
+            } else {
+                newSession()
+            }
+            return
+        }
+
         if useGatewayMode, text.hasPrefix("/"), attachments.isEmpty {
             if !isNativeLocalSession() {
                 statusLabel.stringValue = "Hermes commands require a new tab"
