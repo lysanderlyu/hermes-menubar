@@ -7775,7 +7775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             switchInputToEnglishForKitty()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-na", kitty, "--args", "--directory", targetDir, "-e", "nvim", path]
+            p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", targetDir, "-e", "nvim", path]
             try? p.run()
             return
         }
