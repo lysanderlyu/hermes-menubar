@@ -7280,6 +7280,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
+        // TextKit's NSTextView re-interprets NSPresentationIntent/.inlinePresentationIntent and
+        // then fails to draw fallback glyphs (CJK filenames inside inline code came out as blank
+        // gaps: "SPS___v1.0.md"). All styling is already applied as fonts/colors/paragraph styles,
+        // so strip the presentation intents before handing the string to the text view.
+        let fullRebuilt = NSRange(location: 0, length: rebuilt.length)
+        rebuilt.removeAttribute(.inlinePresentationIntent, range: fullRebuilt)
+        rebuilt.removeAttribute(NSAttributedString.Key("NSPresentationIntent"), range: fullRebuilt)
+        rebuilt.removeAttribute(NSAttributedString.Key("NSListItemDelimiter"), range: fullRebuilt)
         linkifyLocalPaths(in: rebuilt, bodyFont: bodyFont)
         return rebuilt
     }
@@ -7330,7 +7338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .font: mono,
                 .foregroundColor: NSColor.systemTeal,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .toolTip: "Right-click to copy path"
+                .toolTip: item.url.path
             ]
             if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil,
                attr.attribute(hermesInlineCodeAttribute, at: r.location, effectiveRange: nil) == nil {
