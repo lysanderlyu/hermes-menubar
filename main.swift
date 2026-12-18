@@ -2785,9 +2785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pendingApprovals.removeAll()
         pendingClarifies.removeAll()
         runState = .idle
-        session.pendingSeedContext = topic.isEmpty
-            ? nil
-            : "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject."
+        session.pendingSeedContext = topic.isEmpty ? nil : Self.topicSeedText(topic)
         let note = topic.isEmpty
             ? "— Session ended · history kept · new session started —"
             : "— Session ended · history kept · new session started (topic: \(topic)) —"
@@ -3260,6 +3258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private static func topicSeedText(_ topic: String) -> String {
+        "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject."
+    }
+
     private func topicInstructions(for item: SessionStore) -> String? {
         guard let raw = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let title = raw.replacingOccurrences(of: "\n", with: " ")
@@ -3473,9 +3475,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         startWatchdog()
         let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
         var text = request.query
-        if let seed = session.pendingSeedContext, sid == nil {
-            text = seed + "\n\n" + text
-            session.pendingSeedContext = nil
+        if sid == nil {
+            if let seed = session.pendingSeedContext {
+                text = seed + "\n\n" + text
+                session.pendingSeedContext = nil
+            } else if let raw = session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty {
+                let topic = raw.replacingOccurrences(of: "\n", with: " ")
+                text = Self.topicSeedText(topic) + "\n\n" + text
+            }
         }
         startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil)
     }
