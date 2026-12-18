@@ -5562,10 +5562,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func recordContextTokens(from event: [String: Any]) {
         guard let usage = event["usage"] as? [String: Any],
-              let prompt = usage["input_tokens"] as? NSNumber,
-              prompt.intValue > 0,
               let sid = session.sessionID else { return }
-        contextTokensBySession[sid] = prompt.intValue
+        // `input_tokens` from the gateway is the session-cumulative prompt total (input + cache
+        // read/write), which reaches millions; current context occupancy is `context_used`.
+        let used = (usage["context_used"] as? NSNumber)?.intValue ?? 0
+        guard used > 0 else { return }
+        contextTokensBySession[sid] = used
         UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
         refreshCurrentTabTokens()
     }

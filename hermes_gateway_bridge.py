@@ -147,6 +147,11 @@ async def _emit_gateway_events(client, sid, terminal_seen):
                         "input_tokens": int(input_tokens or 0),
                         "output_tokens": int(out_tokens or 0),
                         "total_tokens": int(usage.get("total") or 0),
+                        # Current context occupancy (last prompt tokens), distinct from the
+                        # session-cumulative prompt total that climbs into the millions.
+                        "context_used": int(usage.get("context_used") or 0),
+                        "context_max": int(usage.get("context_max") or 0),
+                        "context_percent": int(usage.get("context_percent") or 0),
                     },
                 })
             terminal_seen.set()
