@@ -938,6 +938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var tokLabel: ClickableLabel!
     private var costLabel: NSTextField!
     private var ctxLabel: ClickableLabel!
+    private var winLabel: ClickableLabel!
     private var infoPopover: NSPopover?
     private var headerHoverTimer: Timer?
     private var usageTimer: Timer?
@@ -1799,7 +1800,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ctxLabel.onClick = { [weak self] in self?.showContextBreakdown() }
         ctxLabel.onHover = { [weak self] inside in self?.setHeaderHover("ctx", inside: inside) }
 
-        tokenStack = NSStackView(views: [tokLabel, costLabel, ctxLabel])
+        winLabel = ClickableLabel(frame: .zero)
+        winLabel.stringValue = "· Win —"
+        winLabel.isEditable = false
+        winLabel.isBordered = false
+        winLabel.drawsBackground = false
+        winLabel.isSelectable = false
+        winLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        winLabel.textColor = .secondaryLabelColor
+        winLabel.lineBreakMode = .byTruncatingTail
+        winLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        winLabel.onClick = { [weak self] in self?.showContextBreakdown(anchor: self?.winLabel) }
+        winLabel.onHover = { [weak self] inside in self?.setHeaderHover("win", inside: inside) }
+
+        tokenStack = NSStackView(views: [tokLabel, costLabel, ctxLabel, winLabel])
         tokenStack.orientation = .horizontal
         tokenStack.alignment = .centerY
         tokenStack.spacing = 4
@@ -5315,6 +5329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             tokLabel.stringValue = "Tok 0"
             costLabel.stringValue = ""
             ctxLabel.stringValue = "· Ctx —"
+            winLabel.stringValue = "· Win —"
             return
         }
         if let cached = tokenStatsCache[sid] {
@@ -5360,15 +5375,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tokLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal)
         costLabel.stringValue = "· " + costText
         if let used = ctx {
+            ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used)
             let maxTok = contextMaxBySession[sid] ?? 0
             if maxTok > 0 {
                 let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
-                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used) + "/" + AppDelegate.compactTokenCount(maxTok) + " (" + String(pct) + "%)"
+                winLabel.stringValue = "· Win " + String(pct) + "%"
             } else {
-                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used)
+                winLabel.stringValue = "· Win —"
             }
         } else {
             ctxLabel.stringValue = "· Ctx —"
+            winLabel.stringValue = "· Win —"
         }
     }
 
@@ -5380,7 +5397,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if inside {
             let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
                 guard let self else { return }
-                if kind == "tok" { self.showTokenBreakdown() } else { self.showContextBreakdown() }
+                if kind == "tok" {
+                    self.showTokenBreakdown()
+                } else if kind == "win" {
+                    self.showContextBreakdown(anchor: self.winLabel)
+                } else {
+                    self.showContextBreakdown()
+                }
             }
             RunLoop.main.add(timer, forMode: .common)
             headerHoverTimer = timer
@@ -5488,12 +5511,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    private func showContextBreakdown() {
+    private func showContextBreakdown(anchor: NSView? = nil) {
+        let anchorView = anchor ?? ctxLabel
         guard let sid = session.sessionID, !sid.isEmpty else {
-            showTextPopover(anchor: ctxLabel, text: "Ctx —\nNo session yet.")
+            showTextPopover(anchor: anchorView, text: "Ctx —\nNo session yet.")
             return
         }
-        showTextPopover(anchor: ctxLabel, text: "Loading context breakdown…")
+        showTextPopover(anchor: anchorView, text: "Loading context breakdown…")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: hermesPythonPath)
         p.arguments = [gatewayBridgeScriptPath, "context", "--session-id", sid]
@@ -5512,9 +5536,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 DispatchQueue.main.async {
                     guard let self, self.session.sessionID == sid else { return }
                     if let payload = payload {
-                        self.showTextPopover(anchor: self.ctxLabel, text: AppDelegate.formatContextBreakdown(payload))
+                        self.showTextPopover(anchor: anchorView, text: AppDelegate.formatContextBreakdown(payload))
                     } else {
-                        self.showTextPopover(anchor: self.ctxLabel, text: "Context breakdown unavailable:\n\(error ?? "unknown error")")
+                        self.showTextPopover(anchor: anchorView, text: "Context breakdown unavailable:\n\(error ?? "unknown error")")
                     }
                 }
             }
