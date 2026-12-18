@@ -7203,8 +7203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     let block = NSTextTableBlock(table: table, startingRow: ri, rowSpan: 1, startingColumn: c, columnSpan: 1)
                     block.setContentWidth(widths[c], type: .absolute)
                     block.setWidth(5, type: .absolute, for: .padding)
-                    block.setWidth(0.5, type: .absolute, for: .border)
-                    block.setBorderColor(NSColor.separatorColor)
+                    block.setWidth(0.25, type: .absolute, for: .border)
+                    block.setBorderColor(NSColor.separatorColor.withAlphaComponent(0.6))
                     block.verticalAlignment = .middle
                     if isHeader {
                         block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08)
