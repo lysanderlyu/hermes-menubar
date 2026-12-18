@@ -946,6 +946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var usageTodayCost = 0.0
     private var usageTodaySpend: String?
     private var contextTokensBySession: [String: Int] = [:]
+    private var contextMaxBySession: [String: Int] = [:]
     private var tokenStatsCache: [String: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int, cost: Double)] = [:]
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
@@ -1067,6 +1068,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let saved = UserDefaults.standard.dictionary(forKey: "HermesBarContextTokens") {
             for (k, v) in saved {
                 if let n = v as? NSNumber { contextTokensBySession[k] = n.intValue }
+            }
+            if let storedMax = UserDefaults.standard.dictionary(forKey: "HermesBarContextMax") as? [String: NSNumber] {
+                for (k, v) in storedMax { contextMaxBySession[k] = v.intValue }
             }
         }
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
@@ -3916,6 +3920,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let sid = (event["session_id"] as? String) ?? session.sessionID ?? ""
                 if !sid.isEmpty {
                     contextTokensBySession[sid] = n.intValue
+                    if let maxTok = event["context_max"] as? NSNumber, maxTok.intValue > 0 {
+                        contextMaxBySession[sid] = maxTok.intValue
+                        UserDefaults.standard.set(contextMaxBySession, forKey: "HermesBarContextMax")
+                    }
                     UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
                     refreshCurrentTabTokens()
                 }
@@ -5351,7 +5359,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let costText = String(format: "$%.3f", stats.cost)
         tokLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal)
         costLabel.stringValue = "· " + costText
-        ctxLabel.stringValue = "· Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
+        if let used = ctx {
+            let maxTok = contextMaxBySession[sid] ?? 0
+            if maxTok > 0 {
+                let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
+                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used) + "/" + AppDelegate.compactTokenCount(maxTok) + " (" + String(pct) + "%)"
+            } else {
+                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used)
+            }
+        } else {
+            ctxLabel.stringValue = "· Ctx —"
+        }
     }
 
     // MARK: - Header breakdown popovers
@@ -5568,6 +5586,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let used = (usage["context_used"] as? NSNumber)?.intValue ?? 0
         guard used > 0 else { return }
         contextTokensBySession[sid] = used
+        if let maxTok = usage["context_max"] as? NSNumber, maxTok.intValue > 0 {
+            contextMaxBySession[sid] = maxTok.intValue
+            UserDefaults.standard.set(contextMaxBySession, forKey: "HermesBarContextMax")
+        }
         UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
         refreshCurrentTabTokens()
     }

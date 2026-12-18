@@ -361,7 +361,8 @@ async def run_slash(args):
                     est = cb.get("estimated_total") if isinstance(cb, dict) else None
                     if isinstance(est, (int, float)) and est > 0:
                         emit({"event": "context.tokens",
-                              "session_id": new_sid or sid, "tokens": int(est)})
+                              "session_id": new_sid or sid, "tokens": int(est),
+                              "context_max": int(cb.get("context_max") or 0)})
                 except Exception:
                     pass
             elif name in ("title", "rename"):
