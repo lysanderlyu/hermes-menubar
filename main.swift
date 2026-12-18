@@ -1948,13 +1948,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         sendButton = NSButton(title: "Send", target: self, action: #selector(sendMessage))
         sendButton.bezelStyle = .rounded
-        sendButton.keyEquivalent = "\r"
+        sendButton.keyEquivalent = ""
+        sendButton.isHidden = true
         sendButton.translatesAutoresizingMaskIntoConstraints = false
         sendButton.widthAnchor.constraint(equalToConstant: 64).isActive = true
         sendButtonHeight = sendButton.heightAnchor.constraint(equalToConstant: 30)
         sendButtonHeight.isActive = true
 
-        let inputStack = NSStackView(views: [inputField, sendButton])
+        let inputStack = NSStackView(views: [inputField])
         inputStack.orientation = .horizontal
         inputStack.alignment = .bottom
         inputStack.spacing = 6
