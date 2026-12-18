@@ -3182,39 +3182,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func quoteMessage(at index: Int) {
         guard canQuoteMessage(index) else { return }
-        var text = conversation[index].1
-        let selected = transcript.selectedRange()
-        if selected.length > 0, let storage = transcript.textStorage,
-           selected.location + selected.length <= storage.length {
-            let sel = (storage.string as NSString).substring(with: selected)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !sel.isEmpty { text = sel }
-        }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let limit = 500
-        var snippet = String(trimmed.prefix(limit))
-        if trimmed.count > limit { snippet += "…" }
-        let quoted = snippet
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { "> " + $0 }
-            .joined(separator: "\n")
+        let marker = "[引用 #\(index)] "
         let existing = inputField.stringValue
-        if existing.isEmpty {
-            inputField.stringValue = quoted + "\n\n"
-        } else {
-            let sep = existing.hasSuffix("\n") ? "" : "\n"
-            inputField.stringValue = existing + sep + quoted + "\n\n"
+        let ns = existing as NSString
+        var range = NSRange(location: ns.length, length: 0)
+        if let editor = inputField.currentEditor(), editor.selectedRange.location <= ns.length,
+           editor.selectedRange.location + editor.selectedRange.length <= ns.length {
+            range = editor.selectedRange
         }
+        let updated = ns.replacingCharacters(in: range, with: marker)
+        inputField.stringValue = updated
         syncActiveUIState()
         updateInputHeight()
         scheduleStateSave()
         panel.makeFirstResponder(inputField)
         if let editor = inputField.currentEditor() {
-            let end = (inputField.stringValue as NSString).length
-            editor.selectedRange = NSRange(location: end, length: 0)
+            let cursor = range.location + (marker as NSString).length
+            editor.selectedRange = NSRange(location: cursor, length: 0)
         }
         statusLabel.stringValue = "Quoted"
+    }
+
+    /// Expand `[引用 #N]` markers into blockquotes of the referenced transcript message right
+    /// before sending, so the draft input stays short. Unknown indices are left as-is.
+    private func expandQuoteMarkers(in text: String) -> String {
+        guard text.contains("[引用"), let regex = try? NSRegularExpression(pattern: "\\[引用\\s*#(\\d+)\\]") else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        var last = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            let num = Int(ns.substring(with: m.range(at: 1))) ?? -1
+            if num >= 0, num < conversation.count, canQuoteMessage(num) {
+                let role = conversation[num].0 == "user" ? "user" : "assistant"
+                let trimmed = conversation[num].1.trimmingCharacters(in: .whitespacesAndNewlines)
+                let limit = 2000
+                var snippet = String(trimmed.prefix(limit))
+                if trimmed.count > limit { snippet += "…" }
+                let quoted = snippet
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { "> " + $0 }
+                    .joined(separator: "\n")
+                out += "[引用 #\(num) · \(role)]\n" + quoted
+            } else {
+                out += ns.substring(with: m.range)
+            }
+            last = m.range.location + m.range.length
+        }
+        out += ns.substring(from: last)
+        return out
     }
 
     private func updateAttachmentLabel() {
@@ -3321,7 +3340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
-        var query = text
+        var query = expandQuoteMarkers(in: text)
         if !attachments.isEmpty {
             query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
