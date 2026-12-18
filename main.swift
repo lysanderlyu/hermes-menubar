@@ -6633,21 +6633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 style.paragraphSpacing = 4
                 style.lineBreakMode = .byWordWrapping
                 if isUser {
-                    // Left-aligned text inside a right-hugging bubble: size the column to the
-                    // message's own widest line (capped at maxBubbleWidth) so short messages
-                    // sit at the right edge instead of starting at the wide column's left.
-                    let textAttr = NSAttributedString(string: text, attributes: [.font: bodyFont])
-                    var contentW = text.isEmpty ? 0 : textAttr.boundingRect(with: NSSize(width: maxBubbleWidth, height: 100000),
-                                                                            options: [.usesLineFragmentOrigin, .usesFontLeading]).width
-                    let headerW = (label as NSString).size(withAttributes: [.font: labelFont]).width + 72
-                    contentW = max(contentW, headerW, 110)
-                    for path in files {
-                        let nameW = ((("📎 " + (path as NSString).lastPathComponent)) as NSString)
-                            .size(withAttributes: [.font: bodyFont]).width
-                        contentW = max(contentW, nameW)
-                    }
-                    let columnW = min(maxBubbleWidth, ceil(contentW))
-                    style.headIndent = max(0, usableWidth - columnW - edge)
+                    style.headIndent = max(0, usableWidth - maxBubbleWidth - edge)
                     style.firstLineHeadIndent = style.headIndent
                     style.tailIndent = -edge
                 } else {
