@@ -3217,16 +3217,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let num = Int(ns.substring(with: m.range(at: 1))) ?? -1
             if num >= 0, num < conversation.count, canQuoteMessage(num) {
                 let role = conversation[num].0 == "user" ? "user" : "assistant"
-                let trimmed = conversation[num].1.trimmingCharacters(in: .whitespacesAndNewlines)
-                let limit = 2000
-                var snippet = String(trimmed.prefix(limit))
-                if trimmed.count > limit { snippet += "…" }
-                let quoted = snippet
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { "> " + $0 }
-                    .joined(separator: "\n")
-                out += "[引用 #\(num) · \(role)]\n" + quoted
+                // The latest message is already the tail of the model's context: keep only the
+                // marker (zero extra tokens). Older messages get a short 200-char opening snippet
+                // so the model can recognise which message is meant without re-sending it whole.
+                if num >= conversation.count - 1 {
+                    out += "[引用 #\(num) · \(role)]"
+                } else {
+                    let trimmed = conversation[num].1.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var snippet = trimmed
+                        .replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                    while snippet.contains("  ") { snippet = snippet.replacingOccurrences(of: "  ", with: " ") }
+                    let limit = 200
+                    if snippet.count > limit { snippet = String(snippet.prefix(limit - 1)) + "…" }
+                    out += "[引用 #\(num) · \(role)]\n> " + snippet
+                }
             } else {
                 out += ns.substring(with: m.range)
             }
