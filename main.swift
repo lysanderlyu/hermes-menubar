@@ -1584,6 +1584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func updateUnreadBadge() {
         guard let button = statusItem.button else { return }
         var approvalCount = 0
+        var clarifyCount = 0
         var runningCount = 0
         var doneCount = 0
         var stoppedCount = 0
@@ -1591,8 +1592,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var activeQueued = 0
         let inWindow = (panel?.isVisible ?? false) && NSApp.isActive
         for (idx, item) in sessions.enumerated() {
-            if !item.pendingApprovals.isEmpty || !item.pendingClarifies.isEmpty {
-                approvalCount += 1
+            let hasApproval = !item.pendingApprovals.isEmpty
+            let hasClarify = !item.pendingClarifies.isEmpty
+            if hasApproval || hasClarify {
+                if hasApproval { approvalCount += 1 }
+                if hasClarify { clarifyCount += 1 }
             } else if item.isRunning {
                 runningCount += 1
                 if idx == currentIndex { activeQueued = item.queuedRequests.count }
@@ -1607,6 +1611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         var parts: [String] = []
         if approvalCount > 0 { parts.append(approvalCount > 1 ? "Approval \(approvalCount)" : "Approval") }
+        if clarifyCount > 0 { parts.append(clarifyCount > 1 ? "Clarify \(clarifyCount)" : "Clarify") }
         if runningCount == 1 {
             parts.append(activeQueued > 0 ? "Running +\(activeQueued)" : "Running")
         } else if runningCount > 1 {
