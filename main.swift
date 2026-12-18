@@ -7288,7 +7288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let text = attr.string as NSString
         let full = NSRange(location: 0, length: text.length)
         guard full.length > 0 else { return }
-        let pattern = #"(?<![A-Za-z0-9_:/])file://[^\s"'<>()\[\]{}，。；、|]+|(?<![A-Za-z0-9_:/])(?:~|/)[A-Za-z0-9._@%+\-/]+"#
+        // Path characters include CJK (file names like SPS_功能需求清单_v1.0.md), so match a
+        // negated class (no whitespace/quotes/brackets/CJK stop punctuation) instead of ASCII-only.
+        let pattern = #"(?<![A-Za-z0-9_:/])file://[^\s"'<>()\[\]{}`，。；：、|「」『』（）]+|(?<![A-Za-z0-9_:/])(?:~|/)[^\s"'<>()\[\]{}`，。；：、|「」『』（）]+"#
         guard let re = cachedSyntaxRegex(pattern) else { return }
         let knownRoots = ["/Users/", "/Volumes/", "/tmp/", "/private/", "/Applications/", "/opt/", "/usr/", "/var/", "/etc/", "/Library/", "/dev/"]
         let trailing = CharacterSet(charactersIn: ".,;:!?)]}，。；：！？、）》」』")
