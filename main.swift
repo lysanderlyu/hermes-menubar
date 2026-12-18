@@ -6633,6 +6633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 style.lineBreakMode = .byWordWrapping
                 if isUser {
                     style.headIndent = max(0, usableWidth - maxBubbleWidth - edge)
+                    style.firstLineHeadIndent = style.headIndent
                     style.tailIndent = -edge
                 } else {
                     style.headIndent = edge
