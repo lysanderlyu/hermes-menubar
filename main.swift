@@ -7719,19 +7719,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue() == kCFBooleanTrue
     }
 
-    /// Switch the system input source to an ASCII layout (ABC/US) before launching kitty so
-    /// the new window starts in English mode; the previous source is restored when HermesBar
-    /// becomes active again.
-    private func switchInputToEnglishForKitty() {
-        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return }
-        if inputSourceIsASCIICapable(current) { return }
+    private func selectASCIIInputSource() {
         let filter = [kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary
         guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else { return }
         for wanted in ["com.apple.keylayout.ABC", "com.apple.keylayout.US"] {
             if let src = list.first(where: { inputSourceID($0) == wanted }) {
-                savedInputSourceForKitty = current
                 TISSelectInputSource(src)
                 return
+            }
+        }
+    }
+
+    /// Switch the system input source to an ASCII layout (ABC/US) before launching kitty so
+    /// the new window starts in English mode; the previous source is restored when HermesBar
+    /// becomes active again. macOS remembers an input source per app, so kitty can activate
+    /// with its own (Chinese) source — re-select ASCII on kitty's activation notification.
+    private func switchInputToEnglishForKitty() {
+        if let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), savedInputSourceForKitty == nil {
+            savedInputSourceForKitty = current
+        }
+        selectASCIIInputSource()
+    }
+
+    private var kittyActivationObserverInstalled = false
+
+    private func installKittyActivationObserver() {
+        guard !kittyActivationObserverInstalled else { return }
+        kittyActivationObserverInstalled = true
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, self.savedInputSourceForKitty != nil else { return }
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.bundleIdentifier == "net.kovidgoyal.kitty" {
+                self.selectASCIIInputSource()
             }
         }
     }
@@ -7750,6 +7771,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         // needs no Automation permission and launches `nvim <path>` directly.
         let kittyApps = ["/Applications/kitty.app", NSHomeDirectory() + "/Applications/kitty.app"]
         if let kitty = kittyApps.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            installKittyActivationObserver()
             switchInputToEnglishForKitty()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
