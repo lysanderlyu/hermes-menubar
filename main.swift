@@ -3378,6 +3378,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         runState = .running
         gatewayRunFinished = false
         activeRunID = "local-slash"
+        lastProcessActivity = Date()
+        startWatchdog()
         updateUnreadBadge()
         refreshTabsSoon()
         if !suppressUI { statusLabel.stringValue = "Running command…" }
@@ -3523,8 +3525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         if self.interruptedRequest {
                             self.finishGatewayRun(status: .stopped, message: "Interrupted")
                         } else if mode == "slash" {
-                            if self.assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                self.finishGatewayRun(status: .done, message: "Done")
+                            if proc.terminationStatus != 0
+                                && self.assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                let msg = errText.isEmpty
+                                    ? "gateway bridge exited (\(proc.terminationStatus))"
+                                    : String(errText.suffix(200))
+                                self.finishGatewayRun(status: .failed, message: "Error: \(msg)")
                             } else {
                                 self.finishGatewayRun(status: .done, message: "Done")
                             }

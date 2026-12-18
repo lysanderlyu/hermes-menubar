@@ -154,10 +154,26 @@ async def _emit_gateway_events(client, sid, terminal_seen):
 
 
 async def _stdin_commands(client, sid, state):
+    import threading
     loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue()
+
+    def _pump():
+        # Daemon reader: a blocked readline must never keep the process alive after the run.
+        try:
+            for raw in sys.stdin:
+                loop.call_soon_threadsafe(q.put_nowait, raw)
+        except Exception:
+            pass
+        try:
+            loop.call_soon_threadsafe(q.put_nowait, None)
+        except Exception:
+            pass
+
+    threading.Thread(target=_pump, daemon=True).start()
     while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
-        if not line:
+        line = await q.get()
+        if line is None:
             return
         line = line.strip()
         if not line:
@@ -196,24 +212,41 @@ async def _stdin_commands(client, sid, state):
                 emit({"event": "local.error", "text": "stop failed: %s" % exc})
 
 
+async def _stream_gateway_events(client, sid, terminal_seen):
+    """_emit_gateway_events that never lets the consumer die without ending the wait."""
+    try:
+        await _emit_gateway_events(client, sid, terminal_seen)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # malformed frame, parser bug: fail the turn instead of hanging
+        emit({"event": "run.failed", "error": "event stream: %s" % exc})
+        terminal_seen.set()
+
+
 async def _drive_turn(client, sid, text):
     """Submit one turn on *sid* and stream its gateway events until it is terminal."""
     from hermes_cli.gateway_client import GatewayRPCError
     terminal = asyncio.Event()
     state = {}
-    consumer = asyncio.create_task(_emit_gateway_events(client, sid, terminal))
+    consumer = asyncio.create_task(_stream_gateway_events(client, sid, terminal))
     reader = asyncio.create_task(_stdin_commands(client, sid, state))
+    waiter = None
     try:
         await client.rpc("prompt.submit", session_id=sid, input_id=uuid.uuid4().hex, text=text)
-        await terminal.wait()
+        waiter = asyncio.create_task(terminal.wait())
+        done, _pending = await asyncio.wait({waiter, consumer}, return_when=asyncio.FIRST_COMPLETED)
+        if waiter not in done and not terminal.is_set():
+            emit({"event": "run.failed",
+                  "error": "gateway event stream ended before the run finished"})
     except GatewayRPCError as exc:
         emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
     except Exception as exc:
         emit({"event": "run.failed", "error": str(exc)})
     finally:
-        for task in (consumer, reader):
+        tasks = [task for task in (consumer, reader, waiter) if task is not None]
+        for task in tasks:
             task.cancel()
-        for task in (consumer, reader):
+        for task in tasks:
             try:
                 await task
             except BaseException:
