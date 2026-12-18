@@ -6644,7 +6644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     for path in files {
                         let nameW = ((("📎 " + (path as NSString).lastPathComponent)) as NSString)
                             .size(withAttributes: [.font: bodyFont]).width
-                        contentW = max(contentW, nameW)
+                        contentW = max(contentW, isImageFile(path) ? 212 : nameW)
                     }
                     let columnW = min(maxBubbleWidth, ceil(contentW))
                     style.headIndent = max(0, usableWidth - columnW - edge)
@@ -6694,7 +6694,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     .paragraphStyle: style
                                 ]))
                                 block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
-                                                                    linkURL: url, alignment: .left))
+                                                                    linkURL: url, alignment: .left,
+                                                                    headIndent: style.headIndent,
+                                                                    tailIndent: style.tailIndent))
                             } else {
                                 block.append(NSAttributedString(string: "\n🖼 \(url.lastPathComponent)", attributes: [
                                     .font: bodyFont,
