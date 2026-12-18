@@ -7638,6 +7638,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         imagePreviewPanel = preview
     }
 
+    /// Directories and plain text / source-code files open in Terminal with nvim;
+    /// everything else falls back to the system default app.
+    private func shouldOpenInNvim(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return false }
+        if isDir.boolValue { return true }
+        let ext = url.pathExtension.lowercased()
+        let codeExts: Set<String> = ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "py", "rb", "pl",
+                                     "js", "jsx", "ts", "tsx", "go", "rs", "java", "kt", "kts", "scala",
+                                     "sh", "bash", "zsh", "fish", "mk", "makefile", "cmake", "gradle",
+                                     "json", "yaml", "yml", "toml", "ini", "conf", "cfg", "xml", "html", "htm",
+                                     "css", "scss", "less", "sql", "proto", "dts", "dtsi", "gitignore",
+                                     "env", "properties", "txt", "md", "markdown", "rst", "tex", "log", "diff", "patch"]
+        if codeExts.contains(ext) { return true }
+        if url.lastPathComponent.lowercased() == "makefile" || url.lastPathComponent.lowercased() == "dockerfile" { return true }
+        if let type = UTType(filenameExtension: ext) {
+            if type.conforms(to: .sourceCode) || type.conforms(to: .text) || type.conforms(to: .plainText) { return true }
+        }
+        return false
+    }
+
+    private func openInTerminalWithNvim(_ path: String) {
+        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let command = "nvim " + quoted
+        let escapedForAS = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let source = "tell application \"Terminal\"\n activate\n do script \"\(escapedForAS)\"\nend tell"
+        var error: NSDictionary?
+        if let script = NSAppleScript(source: source) {
+            script.executeAndReturnError(&error)
+        }
+    }
+
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         var resolved: URL?
         if let url = link as? URL {
@@ -7678,7 +7710,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return true
             }
             if FileManager.default.fileExists(atPath: path) {
-                NSWorkspace.shared.open(url)
+                if shouldOpenInNvim(url) {
+                    openInTerminalWithNvim(path)
+                } else {
+                    NSWorkspace.shared.open(url)
+                }
                 return true
             }
             return false
