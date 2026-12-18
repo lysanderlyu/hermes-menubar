@@ -429,9 +429,25 @@ async def run_delete(args):
             emit({"event": "local.error", "text": "delete failed: %s" % exc})
 
 
+async def run_context(args):
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    sid = args.session_id or ""
+    if not sid:
+        emit({"event": "context.error", "error": "No session yet."})
+        return
+    async with connect_gateway() as client:
+        try:
+            payload = await client.rpc("session.context_breakdown", session_id=sid)
+            emit({"event": "context.breakdown", "payload": payload})
+        except GatewayRPCError as exc:
+            emit({"event": "context.error", "error": "%s%s" % (exc, exc.data or "")})
+        except Exception as exc:
+            emit({"event": "context.error", "error": str(exc)})
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "slash", "delete"])
+    parser.add_argument("mode", choices=["run", "slash", "delete", "context"])
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
@@ -440,6 +456,8 @@ def main():
         asyncio.run(run_turn(args))
     elif args.mode == "slash":
         asyncio.run(run_slash(args))
+    elif args.mode == "context":
+        asyncio.run(run_context(args))
     else:
         asyncio.run(run_delete(args))
 

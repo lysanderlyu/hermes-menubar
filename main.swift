@@ -737,6 +737,17 @@ final class SessionStore {
     }
 }
 
+final class ClickableLabel: NSTextField {
+    var onClick: (() -> Void)?
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private var panel: HermesPanel!
@@ -873,7 +884,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
     private var usageLabel: NSTextField!
-    private var tokenLabel: NSTextField!
+    private var tokenStack: NSStackView!
+    private var tokLabel: ClickableLabel!
+    private var costLabel: NSTextField!
+    private var ctxLabel: ClickableLabel!
+    private var infoPopover: NSPopover?
     private var usageTimer: Timer?
     private var usageBalance: String?
     private var usageTodayCalls = 0
@@ -1697,11 +1712,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        tokenLabel = NSTextField(labelWithString: "Tokens 0")
-        tokenLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        tokenLabel.textColor = .secondaryLabelColor
-        tokenLabel.lineBreakMode = .byTruncatingTail
-        tokenLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        tokLabel = ClickableLabel(frame: .zero)
+        tokLabel.stringValue = "Tok 0"
+        tokLabel.isEditable = false
+        tokLabel.isBordered = false
+        tokLabel.drawsBackground = false
+        tokLabel.isSelectable = false
+        tokLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        tokLabel.textColor = .secondaryLabelColor
+        tokLabel.lineBreakMode = .byTruncatingTail
+        tokLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        tokLabel.toolTip = "Click for token breakdown"
+        tokLabel.onClick = { [weak self] in self?.showTokenBreakdown() }
+
+        costLabel = NSTextField(labelWithString: "· $0.000")
+        costLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        costLabel.textColor = .secondaryLabelColor
+        costLabel.lineBreakMode = .byTruncatingTail
+        costLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        ctxLabel = ClickableLabel(frame: .zero)
+        ctxLabel.stringValue = "· Ctx —"
+        ctxLabel.isEditable = false
+        ctxLabel.isBordered = false
+        ctxLabel.drawsBackground = false
+        ctxLabel.isSelectable = false
+        ctxLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        ctxLabel.textColor = .secondaryLabelColor
+        ctxLabel.lineBreakMode = .byTruncatingTail
+        ctxLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        ctxLabel.toolTip = "Click for context breakdown"
+        ctxLabel.onClick = { [weak self] in self?.showContextBreakdown() }
+
+        tokenStack = NSStackView(views: [tokLabel, costLabel, ctxLabel])
+        tokenStack.orientation = .horizontal
+        tokenStack.alignment = .centerY
+        tokenStack.spacing = 4
+        tokenStack.translatesAutoresizingMaskIntoConstraints = false
 
         spinner = NSProgressIndicator()
         spinner.style = .spinning
@@ -1717,7 +1764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let headerStack = NSStackView(views: [statusLabel, headerSpacer, tokenLabel])
+        let headerStack = NSStackView(views: [statusLabel, headerSpacer, tokenStack])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.distribution = .fill
@@ -5084,10 +5131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func refreshCurrentTabTokens() {
-        guard tokenLabel != nil else { return }
+        guard tokenStack != nil else { return }
         guard let sid = session.sessionID else {
-            tokenLabel.stringValue = "Tok 0 · Ctx —"
-            tokenLabel.toolTip = nil
+            tokLabel.stringValue = "Tok 0"
+            costLabel.stringValue = ""
+            ctxLabel.stringValue = "· Ctx —"
+            tokLabel.toolTip = "Click for token breakdown"
             return
         }
         if let cached = tokenStatsCache[sid] {
@@ -5126,19 +5175,205 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func applyTokenLabel(sid: String, stats: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int, cost: Double)) {
-        guard tokenLabel != nil, session.sessionID == sid else { return }
+        guard tokenStack != nil, session.sessionID == sid else { return }
         let ioTotal = stats.input + stats.output
         let ctx = contextTokensBySession[sid]
         let costText = String(format: "$%.3f", stats.cost)
-        tokenLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal) + " · " + costText + " · Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
+        tokLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal)
+        costLabel.stringValue = "· " + costText
+        ctxLabel.stringValue = "· Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
         func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
         let peakNow = AppDelegate.deepSeekPeakNow()
         var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls · Est. \(costText) · DeepSeek now: "
         tip += peakNow ? "PEAK ×2" : "OFF-PEAK"
-        if let ctx { tip += " · Context \(fmt(ctx)) prompt tokens" }
-        tokenLabel.toolTip = tip
+        if ctx != nil { tip += " · Context \(fmt(ctx!)) prompt tokens" }
+        tokLabel.toolTip = tip
+        ctxLabel.toolTip = "Click for context breakdown"
+    }
+
+    // MARK: - Header breakdown popovers
+
+    private func showTextPopover(anchor: NSView?, text: String) {
+        if let existing = infoPopover { existing.performClose(nil) }
+        let width: CGFloat = 360
+        let attr = NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+            .foregroundColor: NSColor.labelColor
+        ])
+        let bounding = attr.boundingRect(with: NSSize(width: width - 24, height: 2000),
+                                         options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let height = ceil(bounding.height) + 20
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.attributedStringValue = attr
+        label.maximumNumberOfLines = 0
+        label.isSelectable = true
+        label.frame = NSRect(x: 12, y: 10, width: width - 24, height: height - 20)
+        container.addSubview(label)
+        let vc = NSViewController()
+        vc.view = container
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = false
+        pop.contentViewController = vc
+        pop.contentSize = NSSize(width: width, height: height)
+        infoPopover = pop
+        guard let anchor = anchor else { return }
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+
+    private func showTokenBreakdown() {
+        let sid = session.sessionID ?? ""
+        let title = session.customTitle ?? ""
+        let dbPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var rows: [(task: String, calls: Int, input: Int, output: Int, cacheRead: Int, cacheWrite: Int, cost: Double)] = []
+            var db: OpaquePointer?
+            if !sid.isEmpty, sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db {
+                sqlite3_busy_timeout(db, 200)
+                let sql = "SELECT COALESCE(task,''), COALESCE(SUM(api_call_count),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(estimated_cost_usd),0) FROM session_model_usage WHERE session_id=? GROUP BY task ORDER BY 7 DESC"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    sqlite3_bind_text(stmt, 1, sid, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        let task = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+                        rows.append((task,
+                                     Int(sqlite3_column_int64(stmt, 1)),
+                                     Int(sqlite3_column_int64(stmt, 2)),
+                                     Int(sqlite3_column_int64(stmt, 3)),
+                                     Int(sqlite3_column_int64(stmt, 4)),
+                                     Int(sqlite3_column_int64(stmt, 5)),
+                                     sqlite3_column_double(stmt, 6)))
+                    }
+                }
+                if stmt != nil { sqlite3_finalize(stmt) }
+                sqlite3_close(db)
+            }
+            let nf = NumberFormatter()
+            nf.numberStyle = .decimal
+            func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+            let totalIn = rows.reduce(0) { $0 + $1.input }
+            let totalOut = rows.reduce(0) { $0 + $1.output }
+            let cacheR = rows.reduce(0) { $0 + $1.cacheRead }
+            let cacheW = rows.reduce(0) { $0 + $1.cacheWrite }
+            let calls = rows.reduce(0) { $0 + $1.calls }
+            let cost = rows.reduce(0.0) { $0 + $1.cost }
+            var lines: [String] = []
+            lines.append("Tok breakdown" + (title.isEmpty ? "" : " · \(title)"))
+            lines.append("")
+            lines.append("Input        " + n(totalIn))
+            lines.append("Output       " + n(totalOut))
+            lines.append("Cache read   " + n(cacheR))
+            lines.append("Cache write  " + n(cacheW))
+            lines.append("Calls        " + n(calls))
+            lines.append("Cost         " + String(format: "$%.3f", cost))
+            if rows.count > 1 || (rows.first?.task.isEmpty == false) {
+                lines.append("")
+                lines.append("By task")
+                for r in rows {
+                    let name = r.task.isEmpty ? "main" : r.task
+                    lines.append("\(name)  \(n(r.calls)) calls · \(n(r.input + r.output)) tok · " + String(format: "$%.3f", r.cost))
+                }
+            }
+            lines.append("")
+            lines.append("Tok = Input + Output (excludes cache read/write)")
+            let text = lines.joined(separator: "\n")
+            DispatchQueue.main.async {
+                self?.showTextPopover(anchor: self?.tokLabel, text: text)
+            }
+        }
+    }
+
+    private func showContextBreakdown() {
+        guard let sid = session.sessionID, !sid.isEmpty else {
+            showTextPopover(anchor: ctxLabel, text: "Ctx —\nNo session yet.")
+            return
+        }
+        showTextPopover(anchor: ctxLabel, text: "Loading context breakdown…")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: hermesPythonPath)
+        p.arguments = [gatewayBridgeScriptPath, "context", "--session-id", sid]
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"
+        if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+            env["HERMES_HOME"] = "\(home)/.hermes"
+        }
+        p.environment = env
+        let outPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = FileHandle.nullDevice
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            func finish(_ payload: [String: Any]?, _ error: String?) {
+                DispatchQueue.main.async {
+                    guard let self, self.session.sessionID == sid else { return }
+                    if let payload = payload {
+                        self.showTextPopover(anchor: self.ctxLabel, text: AppDelegate.formatContextBreakdown(payload))
+                    } else {
+                        self.showTextPopover(anchor: self.ctxLabel, text: "Context breakdown unavailable:\n\(error ?? "unknown error")")
+                    }
+                }
+            }
+            do {
+                try p.run()
+            } catch {
+                finish(nil, error.localizedDescription)
+                return
+            }
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            for line in text.split(separator: "\n") {
+                guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                if obj["event"] as? String == "context.breakdown", let payload = obj["payload"] as? [String: Any] {
+                    finish(payload, nil)
+                    return
+                }
+                if obj["event"] as? String == "context.error" {
+                    finish(nil, (obj["error"] as? String) ?? "unknown error")
+                    return
+                }
+            }
+            finish(nil, text.isEmpty ? "No response from gateway." : text)
+        }
+    }
+
+    private static func formatContextBreakdown(_ payload: [String: Any]) -> String {
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+        var lines: [String] = []
+        let used = (payload["context_used"] as? NSNumber)?.intValue ?? 0
+        let maxTok = (payload["context_max"] as? NSNumber)?.intValue ?? 0
+        let percent = (payload["context_percent"] as? NSNumber)?.intValue ?? 0
+        var header = "Ctx \(fmt(used))"
+        if maxTok > 0 { header += " / \(fmt(maxTok)) (\(percent)%)" }
+        lines.append(header)
+        if let model = payload["model"] as? String, !model.isEmpty {
+            lines.append("Model  \(model)")
+        }
+        lines.append("")
+        let cats = payload["categories"] as? [[String: Any]] ?? []
+        let estTotal = (payload["estimated_total"] as? NSNumber)?.intValue ?? 0
+        for c in cats {
+            let id = c["id"] as? String ?? ""
+            let label = c["label"] as? String ?? id
+            let tokens = (c["tokens"] as? NSNumber)?.intValue ?? 0
+            let pct = estTotal > 0 ? Double(tokens) / Double(estTotal) * 100 : 0
+            let padded = (label + String(repeating: " ", count: max(0, 22 - label.count)))
+                .prefix(22)
+            lines.append("\(padded) \(fmt(tokens))  " + String(format: "%5.1f%%", pct))
+        }
+        lines.append("")
+        lines.append("Estimated total  \(fmt(estTotal))")
+        let source = payload["context_source"] as? String ?? ""
+        let estimated = (payload["context_estimated"] as? Bool) ?? false
+        if !source.isEmpty {
+            lines.append("Source  \(source)" + (estimated ? " (estimated)" : ""))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func recordContextTokens(from event: [String: Any]) {
