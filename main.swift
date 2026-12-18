@@ -7704,8 +7704,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func openInTerminalWithNvim(_ path: String) {
-        // Launch through a `.command` file instead of AppleScript `do script`: `open -a Terminal`
-        // needs no Automation (Apple Events) permission and `zsh -l` gets the user's PATH (nvim).
+        var isDir: ObjCBool = false
+        _ = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        let targetDir = isDir.boolValue ? path : (path as NSString).deletingLastPathComponent
+        // Prefer kitty when installed: opening a window with `open -na kitty --args ...`
+        // needs no Automation permission and launches `nvim <path>` directly.
+        let kittyApps = ["/Applications/kitty.app", NSHomeDirectory() + "/Applications/kitty.app"]
+        if let kitty = kittyApps.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-na", kitty, "--args", "--directory", targetDir, "-e", "nvim", path]
+            try? p.run()
+            return
+        }
+        // Fallback: Terminal via a `.command` file (zsh -l gets the user's PATH for nvim).
         let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let scriptsDir = appSupportDirectory.appendingPathComponent("scripts", isDirectory: true)
         try? FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
