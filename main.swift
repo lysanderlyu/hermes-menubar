@@ -2089,6 +2089,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return nil
             }
             if event.keyCode == 53 {
+                // A modal alert (e.g. End Session confirmation) owns Esc itself.
+                if NSApp.modalWindow != nil { return event }
                 // Let a sheet (e.g. Rename Tab) handle Esc itself to cancel.
                 if self?.panel.attachedSheet != nil { return event }
                 if self?.panel.isVisible == true {
@@ -2867,7 +2869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         alert.informativeText = "History stays in this tab. A fresh session starts with the tab topic as context."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "End Session")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn
     }
