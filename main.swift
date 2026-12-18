@@ -1041,6 +1041,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         NSApp.mainMenu = mainMenu
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        restoreInputSourceAfterKitty()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installMainMenu()
@@ -7703,6 +7707,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return false
     }
 
+    private var savedInputSourceForKitty: TISInputSource?
+
+    private func inputSourceID(_ src: TISInputSource) -> String? {
+        guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+    }
+
+    private func inputSourceIsASCIICapable(_ src: TISInputSource) -> Bool {
+        guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceIsASCIICapable) else { return false }
+        return Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue() == kCFBooleanTrue
+    }
+
+    /// Switch the system input source to an ASCII layout (ABC/US) before launching kitty so
+    /// the new window starts in English mode; the previous source is restored when HermesBar
+    /// becomes active again.
+    private func switchInputToEnglishForKitty() {
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return }
+        if inputSourceIsASCIICapable(current) { return }
+        let filter = [kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else { return }
+        for wanted in ["com.apple.keylayout.ABC", "com.apple.keylayout.US"] {
+            if let src = list.first(where: { inputSourceID($0) == wanted }) {
+                savedInputSourceForKitty = current
+                TISSelectInputSource(src)
+                return
+            }
+        }
+    }
+
+    private func restoreInputSourceAfterKitty() {
+        guard let prev = savedInputSourceForKitty else { return }
+        savedInputSourceForKitty = nil
+        TISSelectInputSource(prev)
+    }
+
     private func openInTerminalWithNvim(_ path: String) {
         var isDir: ObjCBool = false
         _ = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
@@ -7711,6 +7750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         // needs no Automation permission and launches `nvim <path>` directly.
         let kittyApps = ["/Applications/kitty.app", NSHomeDirectory() + "/Applications/kitty.app"]
         if let kitty = kittyApps.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            switchInputToEnglishForKitty()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-na", kitty, "--args", "--directory", targetDir, "-e", "nvim", path]
