@@ -7704,13 +7704,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func openInTerminalWithNvim(_ path: String) {
+        // Launch through a `.command` file instead of AppleScript `do script`: `open -a Terminal`
+        // needs no Automation (Apple Events) permission and `zsh -l` gets the user's PATH (nvim).
         let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let command = "nvim " + quoted
-        let escapedForAS = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "tell application \"Terminal\"\n activate\n do script \"\(escapedForAS)\"\nend tell"
-        var error: NSDictionary?
-        if let script = NSAppleScript(source: source) {
-            script.executeAndReturnError(&error)
+        let scriptsDir = appSupportDirectory.appendingPathComponent("scripts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+        let scriptURL = scriptsDir.appendingPathComponent("open-nvim-\(UUID().uuidString.prefix(8)).command")
+        let body = "#!/bin/zsh -l\nexec nvim " + quoted + "\n"
+        do {
+            try body.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        } catch {
+            return
+        }
+        NSWorkspace.shared.open(scriptURL)
+        // Prune old launcher scripts (kept briefly so Terminal can finish reading them).
+        if let files = try? FileManager.default.contentsOfDirectory(at: scriptsDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let cutoff = Date().addingTimeInterval(-3600)
+            for f in files where f.lastPathComponent.hasPrefix("open-nvim-") && f != scriptURL {
+                if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < cutoff {
+                    try? FileManager.default.removeItem(at: f)
+                }
+            }
         }
     }
 
