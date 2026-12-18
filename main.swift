@@ -7174,42 +7174,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             let headerFont = NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
-            var widths = [CGFloat](repeating: 24, count: colCount)
+            let padX: CGFloat = 14
+            var widths = [CGFloat](repeating: 32, count: colCount)
             for (ri, row) in cleaned.enumerated() {
                 let font = rows[ri].header ? headerFont : bodyFont
                 for c in 0..<colCount {
-                    let w = (row[c] as NSString).size(withAttributes: [.font: font]).width + 18
+                    let w = (row[c] as NSString).size(withAttributes: [.font: font]).width + padX + 4
                     widths[c] = max(widths[c], w)
                 }
             }
-            let p = NSMutableParagraphStyle()
-            p.alignment = .left
-            p.lineSpacing = 2
-            p.paragraphSpacing = 2
-            p.lineBreakMode = .byWordWrapping
-            var x: CGFloat = 0
-            var tabs: [NSTextTab] = []
-            for c in 0..<(colCount - 1) {
-                x += widths[c]
-                tabs.append(NSTextTab(textAlignment: .left, location: x))
+            let rawTotal = widths.reduce(0, +)
+            let maxTableWidth = contentWidth > 80 ? contentWidth - 4 : rawTotal
+            if rawTotal > maxTableWidth && rawTotal > 0 {
+                let scale = maxTableWidth / rawTotal
+                widths = widths.map { max(36, $0 * scale) }
             }
-            p.tabStops = tabs
-            p.defaultTabInterval = widths.first ?? 100
+            let table = NSTextTable()
+            table.numberOfColumns = colCount
+            table.layoutAlgorithm = .fixedLayoutAlgorithm
+            table.setContentWidth(max(60, widths.reduce(0, +)), type: .absolute)
+            table.collapsesBorders = false
+            table.hidesEmptyCells = false
             let out = NSMutableAttributedString()
             for (ri, row) in cleaned.enumerated() {
-                if ri > 0 {
-                    out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: p]))
-                }
-                let font = rows[ri].header ? headerFont : bodyFont
+                let isHeader = rows[ri].header
+                let font = isHeader ? headerFont : bodyFont
                 for c in 0..<colCount {
-                    if c > 0 {
-                        out.append(NSAttributedString(string: "\t", attributes: [.font: font, .paragraphStyle: p]))
+                    let block = NSTextTableBlock(table: table, startingRow: ri, rowSpan: 1, startingColumn: c, columnSpan: 1)
+                    block.setContentWidth(widths[c], type: .absolute)
+                    block.setWidth(5, type: .absolute, for: .padding)
+                    block.setWidth(0.5, type: .absolute, for: .border)
+                    block.setBorderColor(NSColor.separatorColor)
+                    block.verticalAlignment = .middle
+                    if isHeader {
+                        block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08)
+                    } else if ri % 2 == 0 {
+                        block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.025)
                     }
-                    out.append(NSAttributedString(string: row[c], attributes: [
+                    let p = NSMutableParagraphStyle()
+                    p.alignment = .left
+                    p.lineSpacing = 2
+                    p.paragraphSpacing = 0
+                    p.paragraphSpacingBefore = 0
+                    p.lineBreakMode = .byWordWrapping
+                    p.textBlocks = [block]
+                    out.append(NSAttributedString(string: row[c] + "\n", attributes: [
                         .font: font,
                         .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: p,
-                        .underlineStyle: rows[ri].header ? NSUnderlineStyle.single.rawValue : 0
+                        .paragraphStyle: p
                     ]))
                 }
             }
