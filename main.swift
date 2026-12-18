@@ -2043,6 +2043,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self?.renameSession(at: self?.currentIndex ?? 0)
                 return nil
             }
+            if event.modifierFlags.contains(.control),
+               !event.modifierFlags.contains(.command),
+               event.keyCode == 14,
+               self?.panel.isKeyWindow == true {
+                self?.endSessionAndStartFresh()
+                return nil
+            }
             if event.modifierFlags.contains(.command),
                self?.panel.isKeyWindow == true {
                 let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -2070,10 +2077,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 if key == "w" {
                     self?.closeCurrentSession()
-                    return nil
-                }
-                if key == "e" {
-                    self?.endSessionAndStartFresh()
                     return nil
                 }
                 if key == "a" {
@@ -2730,7 +2733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         session.pendingAttachments = attachments
     }
 
-    /// Cmd+E: end the current gateway session (history kept in this tab), note the event in
+    /// Ctrl+E: end the current gateway session (history kept in this tab), note the event in
     /// the transcript, and rotate the tab onto a fresh session seeded with only the tab topic.
     private func endSessionAndStartFresh() {
         if isRunning {
