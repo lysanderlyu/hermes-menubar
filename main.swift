@@ -2682,6 +2682,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         slashCommands = commands
     }
 
+    /// A leading `/` is a Hermes command only when the first token is a bare command name
+    /// (known command/alias) — absolute paths like `/Users/lysander/bt.log 你看下` are plain
+    /// messages and must not be sent to the gateway as slash commands.
+    private func looksLikeSlashCommand(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return false }
+        let firstToken = trimmed.dropFirst().prefix { !$0.isWhitespace }
+        let name = String(firstToken)
+        guard !name.isEmpty else { return false }
+        // Paths have another slash, a dot-extension, a tilde, or exist on disk.
+        if name.contains("/") || name.contains("~") || name.contains(".") { return false }
+        if FileManager.default.fileExists(atPath: trimmed) { return false }
+        let lower = name.lowercased()
+        if slashCommands.isEmpty {
+            return lower.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        }
+        return slashCommands.contains { cmd in
+            cmd.name.lowercased() == lower || cmd.aliases.contains { $0.lowercased() == lower }
+        }
+    }
+
     private func updateSuggestions() {
         let text = inputField.stringValue
         guard text.hasPrefix("/"), !text.contains(where: { $0.isWhitespace }) else {
@@ -3352,7 +3373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
-        if useGatewayMode, text.hasPrefix("/"), attachments.isEmpty {
+        if useGatewayMode, looksLikeSlashCommand(text), attachments.isEmpty {
             if !isNativeLocalSession() {
                 statusLabel.stringValue = "Hermes commands require a new tab"
                 return
