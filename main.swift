@@ -1151,6 +1151,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+    /// Category subfolder under the media directory (`images`, `videos`, `audio`,
+    /// `documents`, `archives`, `other`) chosen from the file extension.
+    private func mediaCategory(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg"].contains(ext) { return "images" }
+        if ["mp4", "mov", "m4v", "avi", "mkv", "webm"].contains(ext) { return "videos" }
+        if ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"].contains(ext) { return "audio" }
+        if ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json", "xml", "yaml", "yml", "log"].contains(ext) { return "documents" }
+        if ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].contains(ext) { return "archives" }
+        return "other"
+    }
+
+    private func mediaCategoryDirectory(for url: URL) -> URL {
+        let dir = mediaDirectoryURL.appendingPathComponent(mediaCategory(for: url), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private var stateURL: URL { appSupportDirectory.appendingPathComponent("state.json") }
 
     private func savePanelFrame() {
@@ -3197,7 +3215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             pngData = rep.representation(using: .png, properties: [:])
         }
         guard let data = pngData else { return nil }
-        let dir = mediaDirectoryURL
+        let dir = mediaCategoryDirectory(for: URL(fileURLWithPath: "pasted.png"))
         let url = dir.appendingPathComponent("pasted-\(UUID().uuidString.prefix(8)).png")
         do {
             try data.write(to: url, options: .atomic)
@@ -3211,9 +3229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// media sent to HermesBar keeps a durable record there (files already inside it are
     /// left alone). Returns the path that should be referenced and sent.
     private func archiveAttachment(_ url: URL) -> URL {
-        let dir = mediaDirectoryURL
-        let dirPath = dir.standardizedFileURL.path
-        if url.standardizedFileURL.path.hasPrefix(dirPath + "/") { return url }
+        let root = mediaDirectoryURL.standardizedFileURL
+        let dir = mediaCategoryDirectory(for: url)
+        let rootPath = root.path
+        if url.standardizedFileURL.path.hasPrefix(rootPath + "/") { return url }
         guard FileManager.default.fileExists(atPath: url.path) else { return url }
         var name = url.lastPathComponent
         var dest = dir.appendingPathComponent(name)
