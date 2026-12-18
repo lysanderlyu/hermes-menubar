@@ -7515,6 +7515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         rebuilt.removeAttribute(NSAttributedString.Key("NSPresentationIntent"), range: fullRebuilt)
         rebuilt.removeAttribute(NSAttributedString.Key("NSListItemDelimiter"), range: fullRebuilt)
         linkifyLocalPaths(in: rebuilt, bodyFont: bodyFont)
+        linkifyVaultPaths(in: rebuilt, bodyFont: bodyFont)
         return rebuilt
     }
 
@@ -7571,6 +7572,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 attrs[hermesInlineCodeAttribute] = NSColor.labelColor.withAlphaComponent(0.07)
             }
             attr.addAttributes(attrs, range: r)
+        }
+    }
+
+    /// Relative note paths (e.g. `Arch_Hardware/.../C13_About_SDIO_Timing.md`) are resolved
+    /// against the notes vault (`HermesBarVaultDirectory`, default `~/Notes`); when the file
+    /// exists the visible text is replaced by the absolute path and made a clickable link.
+    private func linkifyVaultPaths(in attr: NSMutableAttributedString, bodyFont: NSFont) {
+        let full = NSRange(location: 0, length: attr.length)
+        guard full.length > 0 else { return }
+        let rawVault = UserDefaults.standard.string(forKey: "HermesBarVaultDirectory") ?? "~/Notes"
+        let vault = (rawVault as NSString).expandingTildeInPath
+        let pattern = #"(?<![A-Za-z0-9_:/\.-])(?:[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+/)+[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+\.(?:md|markdown|txt)"#
+        guard let re = cachedSyntaxRegex(pattern) else { return }
+        var matches: [(range: NSRange, abs: String)] = []
+        re.enumerateMatches(in: attr.string, range: full) { match, _, _ in
+            guard let match = match else { return }
+            let r = match.range
+            let rel = (attr.string as NSString).substring(with: r)
+            let abs = (vault as NSString).appendingPathComponent(rel)
+            guard FileManager.default.fileExists(atPath: abs) else { return }
+            if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
+            if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
+               !ps.textBlocks.isEmpty { return }
+            matches.append((r, abs))
+        }
+        guard !matches.isEmpty else { return }
+        let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 0.5), weight: .regular)
+        for item in matches.reversed() {
+            let r = item.range
+            guard r.location + r.length <= attr.length else { continue }
+            let url = URL(fileURLWithPath: item.abs)
+            var attrs: [NSAttributedString.Key: Any] = [
+                .link: url,
+                .font: mono,
+                .foregroundColor: NSColor.systemTeal,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .toolTip: item.abs
+            ]
+            if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil,
+               attr.attribute(hermesInlineCodeAttribute, at: r.location, effectiveRange: nil) == nil {
+                attrs[hermesInlineCodeAttribute] = NSColor.labelColor.withAlphaComponent(0.07)
+            }
+            attr.replaceCharacters(in: r, with: NSAttributedString(string: item.abs, attributes: attrs))
         }
     }
 
