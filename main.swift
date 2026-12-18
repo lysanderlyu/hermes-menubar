@@ -5129,7 +5129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard tokenLabel != nil, session.sessionID == sid else { return }
         let ioTotal = stats.input + stats.output
         let ctx = contextTokensBySession[sid]
-        let costText = String(format: "$%.2f", stats.cost)
+        let costText = String(format: "$%.3f", stats.cost)
         tokenLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal) + " · " + costText + " · Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
