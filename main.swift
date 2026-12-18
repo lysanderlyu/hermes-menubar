@@ -739,9 +739,22 @@ final class SessionStore {
 
 final class ClickableLabel: NSTextField {
     var onClick: (() -> Void)?
+    var onHover: ((Bool) -> Void)?
+    private var hoverTracking: NSTrackingArea?
     override func mouseDown(with event: NSEvent) {
         onClick?()
     }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = hoverTracking { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .pointingHand)
@@ -889,6 +902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var costLabel: NSTextField!
     private var ctxLabel: ClickableLabel!
     private var infoPopover: NSPopover?
+    private var headerHoverTimer: Timer?
     private var usageTimer: Timer?
     private var usageBalance: String?
     private var usageTodayCalls = 0
@@ -1722,8 +1736,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tokLabel.textColor = .secondaryLabelColor
         tokLabel.lineBreakMode = .byTruncatingTail
         tokLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        tokLabel.toolTip = "Click for token breakdown"
         tokLabel.onClick = { [weak self] in self?.showTokenBreakdown() }
+        tokLabel.onHover = { [weak self] inside in self?.setHeaderHover("tok", inside: inside) }
 
         costLabel = NSTextField(labelWithString: "· $0.000")
         costLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
@@ -1741,8 +1755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ctxLabel.textColor = .secondaryLabelColor
         ctxLabel.lineBreakMode = .byTruncatingTail
         ctxLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        ctxLabel.toolTip = "Click for context breakdown"
         ctxLabel.onClick = { [weak self] in self?.showContextBreakdown() }
+        ctxLabel.onHover = { [weak self] inside in self?.setHeaderHover("ctx", inside: inside) }
 
         tokenStack = NSStackView(views: [tokLabel, costLabel, ctxLabel])
         tokenStack.orientation = .horizontal
@@ -5138,7 +5152,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             tokLabel.stringValue = "Tok 0"
             costLabel.stringValue = ""
             ctxLabel.stringValue = "· Ctx —"
-            tokLabel.toolTip = "Click for token breakdown"
             return
         }
         if let cached = tokenStatsCache[sid] {
@@ -5184,18 +5197,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tokLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal)
         costLabel.stringValue = "· " + costText
         ctxLabel.stringValue = "· Ctx " + (ctx.map { AppDelegate.compactTokenCount($0) } ?? "—")
-        let nf = NumberFormatter()
-        nf.numberStyle = .decimal
-        func fmt(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-        let peakNow = AppDelegate.deepSeekPeakNow()
-        var tip = "Input \(fmt(stats.input)) · Output \(fmt(stats.output)) · Cache read \(fmt(stats.cacheRead)) · Cache write \(fmt(stats.cacheWrite)) · \(fmt(stats.calls)) calls · Est. \(costText) · DeepSeek now: "
-        tip += peakNow ? "PEAK ×2" : "OFF-PEAK"
-        if ctx != nil { tip += " · Context \(fmt(ctx!)) prompt tokens" }
-        tokLabel.toolTip = tip
-        ctxLabel.toolTip = "Click for context breakdown"
     }
 
     // MARK: - Header breakdown popovers
+
+    private func setHeaderHover(_ kind: String, inside: Bool) {
+        headerHoverTimer?.invalidate()
+        headerHoverTimer = nil
+        if inside {
+            let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                if kind == "tok" { self.showTokenBreakdown() } else { self.showContextBreakdown() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            headerHoverTimer = timer
+        } else {
+            let timer = Timer(timeInterval: 0.15, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                if let popWin = self.infoPopover?.contentViewController?.view.window,
+                   popWin.isVisible, popWin.frame.contains(NSEvent.mouseLocation) { return }
+                self.infoPopover?.performClose(nil)
+                self.infoPopover = nil
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            headerHoverTimer = timer
+        }
+    }
 
     private func showTextPopover(anchor: NSView?, text: String) {
         if let existing = infoPopover { existing.performClose(nil) }
