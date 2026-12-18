@@ -6183,6 +6183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func captureCurrentScrollPosition() {
+        // Never write the on-screen scroll view's offset into a background tab: saveState()
+        // also runs inside withSession(target) for background events, where `session`
+        // temporarily points at that tab while the transcript still shows the visible one.
+        guard !suppressUI else { return }
         guard let scroll = transcriptScroll else { return }
         let clip = scroll.contentView
         let y = clip.bounds.origin.y
