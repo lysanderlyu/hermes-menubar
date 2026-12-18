@@ -1211,6 +1211,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return "\(index + 1)  \(tabBaseTitle(for: item))"
     }
 
+    private func approvalTabTopic(for item: SessionStore) -> String {
+        var topic = ""
+        if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            topic = custom.replacingOccurrences(of: "\n", with: " ")
+        } else if let first = item.conversation.first(where: {
+            $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
+            var snippet = first.1.replacingOccurrences(of: "\n", with: " ")
+            while snippet.contains("  ") { snippet = snippet.replacingOccurrences(of: "  ", with: " ") }
+            topic = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if topic.count > 24 { topic = String(topic.prefix(23)) + "…" }
+        return topic
+    }
+
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
         if !item.pendingApprovals.isEmpty || !item.pendingClarifies.isEmpty { return ("⚠", .systemOrange) }
         if item.isRunning { return ("●", .systemBlue) }
@@ -4206,8 +4221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             approvalPreviousApp = front
         }
         let alert = NSAlert()
+        let alertTopic = approvalTabTopic(for: approvalSession)
         alert.messageText = sessions.count > 1
-            ? "Approval Required · Chat \(currentIndex + 1)"
+            ? "Approval Required · \(alertTopic.isEmpty ? "Chat \(currentIndex + 1)" : alertTopic)"
             : "Approval Required"
         var info = ""
         if !command.isEmpty { info += command }
