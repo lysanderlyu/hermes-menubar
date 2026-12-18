@@ -6628,7 +6628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let label = isUser ? "You" : "Hermes"
                 let labelColor: NSColor = isUser ? NSColor.white.withAlphaComponent(0.82) : .secondaryLabelColor
                 let style = NSMutableParagraphStyle()
-                style.alignment = .left
+                style.alignment = isUser ? .right : .left
                 style.lineSpacing = 2
                 style.paragraphSpacing = 4
                 style.lineBreakMode = .byWordWrapping
@@ -6680,7 +6680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     .paragraphStyle: style
                                 ]))
                                 block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
-                                                                    linkURL: url, alignment: .left))
+                                                                    linkURL: url, alignment: .right))
                             } else {
                                 block.append(NSAttributedString(string: "\n🖼 \(url.lastPathComponent)", attributes: [
                                     .font: bodyFont,
