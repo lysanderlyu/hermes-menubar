@@ -348,6 +348,17 @@ async def run_slash(args):
                 if isinstance(new_sid, str) and new_sid and new_sid != sid:
                     emit({"event": "session.created", "session_id": new_sid})
                 emit({"event": "local.output", "text": text or "Compressed."})
+                # Compression rewrites the session context: push the new size so the header
+                # Ctx/Tok/cost update immediately instead of staying on the pre-compress value.
+                try:
+                    cb = await client.rpc("session.context_breakdown",
+                                          session_id=new_sid or sid)
+                    est = cb.get("estimated_total") if isinstance(cb, dict) else None
+                    if isinstance(est, (int, float)) and est > 0:
+                        emit({"event": "context.tokens",
+                              "session_id": new_sid or sid, "tokens": int(est)})
+                except Exception:
+                    pass
             elif name in ("title", "rename"):
                 if not rest:
                     reply = await client.rpc("slash.exec", session_id=sid, command="title")

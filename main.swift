@@ -3911,6 +3911,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let text = event["text"] as? String {
                 logBridgeError("local.error: " + text)
             }
+        case "context.tokens":
+            if let n = event["tokens"] as? NSNumber, n.intValue > 0 {
+                let sid = (event["session_id"] as? String) ?? session.sessionID ?? ""
+                if !sid.isEmpty {
+                    contextTokensBySession[sid] = n.intValue
+                    UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
+                    refreshCurrentTabTokens()
+                }
+            }
         default:
             handleGatewayEvent(event)
         }
