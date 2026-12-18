@@ -1116,7 +1116,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        pruneOldPastedMedia()
         if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showPanel()
@@ -3208,6 +3207,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    /// Copy an outgoing attachment into the configured media directory so every piece of
+    /// media sent to HermesBar keeps a durable record there (files already inside it are
+    /// left alone). Returns the path that should be referenced and sent.
+    private func archiveAttachment(_ url: URL) -> URL {
+        let dir = mediaDirectoryURL
+        let dirPath = dir.standardizedFileURL.path
+        if url.standardizedFileURL.path.hasPrefix(dirPath + "/") { return url }
+        guard FileManager.default.fileExists(atPath: url.path) else { return url }
+        var name = url.lastPathComponent
+        var dest = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let ext = url.pathExtension
+            let stem = url.deletingPathExtension().lastPathComponent
+            name = "\(stem)-\(UUID().uuidString.prefix(8))" + (ext.isEmpty ? "" : ".\(ext)")
+            dest = dir.appendingPathComponent(name)
+        }
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            return dest
+        } catch {
+            return url
+        }
+    }
+
     private func pruneOldPastedMedia() {
         let dir = mediaDirectoryURL
         guard let files = try? FileManager.default.contentsOfDirectory(
@@ -3409,12 +3432,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
+        let outgoingAttachments = attachments.map { archiveAttachment($0) }
         var query = expandQuoteMarkers(in: text)
-        if !attachments.isEmpty {
-            query += "\n\nAttachments:\n" + attachments.map { "- \($0.path)" }.joined(separator: "\n")
+        if !outgoingAttachments.isEmpty {
+            query += "\n\nAttachments:\n" + outgoingAttachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
-        let imagePath = attachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains($0.pathExtension.lowercased()) })?.path
-        let names = attachments.map { $0.lastPathComponent }
+        let imagePath = outgoingAttachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains($0.pathExtension.lowercased()) })?.path
+        let names = outgoingAttachments.map { $0.lastPathComponent }
         let visible: String
         if names.isEmpty {
             visible = text
@@ -3423,7 +3447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             visible = text
         }
-        let attachmentPaths = attachments.map { $0.path }
+        let attachmentPaths = outgoingAttachments.map { $0.path }
         let request = PendingRequest(query: query, userVisible: visible, imagePath: imagePath,
                                      attachmentPaths: attachmentPaths)
 
