@@ -2137,9 +2137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.scrollTranscript(by: key == "u" ? -half : half)
                     return nil
                 }
-                if key == "y",
+                if key == "j" || key == "k",
                    (self.inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
-                    self.scrollTranscript(by: -self.fontSize * 1.6)
+                    self.scrollTranscript(by: key == "k" ? -self.fontSize * 1.6 : self.fontSize * 1.6)
                     return nil
                 }
             }
