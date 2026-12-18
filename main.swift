@@ -1801,7 +1801,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         ctxLabel.textColor = .secondaryLabelColor
         ctxLabel.lineBreakMode = .byTruncatingTail
         ctxLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        ctxLabel.onClick = { [weak self] in self?.showContextBreakdown() }
+        ctxLabel.onClick = { [weak self] in self?.showCtxBreakdown() }
         ctxLabel.onHover = { [weak self] inside in self?.setHeaderHover("ctx", inside: inside) }
 
         winLabel = ClickableLabel(frame: .zero)
@@ -5406,6 +5406,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard let self else { return }
                 if kind == "tok" {
                     self.showTokenBreakdown()
+                } else if kind == "ctx" {
+                    self.showCtxBreakdown()
                 } else if kind == "win" {
                     self.showContextBreakdown(anchor: self.winLabel)
                 } else {
@@ -5514,6 +5516,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let text = lines.joined(separator: "\n")
             DispatchQueue.main.async {
                 self?.showTextPopover(anchor: self?.tokLabel, text: text)
+            }
+        }
+    }
+
+    private func showCtxBreakdown() {
+        let sid = session.sessionID ?? ""
+        let title = session.customTitle ?? ""
+        let dbPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var rows: [(task: String, calls: Int, input: Int, output: Int, cacheRead: Int, cacheWrite: Int, cost: Double)] = []
+            var db: OpaquePointer?
+            if !sid.isEmpty, sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db {
+                sqlite3_busy_timeout(db, 200)
+                let sql = "SELECT COALESCE(task,''), COALESCE(SUM(api_call_count),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(estimated_cost_usd),0) FROM session_model_usage WHERE session_id=? GROUP BY task ORDER BY 7 DESC"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    sqlite3_bind_text(stmt, 1, sid, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        let task = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+                        rows.append((task,
+                                     Int(sqlite3_column_int64(stmt, 1)),
+                                     Int(sqlite3_column_int64(stmt, 2)),
+                                     Int(sqlite3_column_int64(stmt, 3)),
+                                     Int(sqlite3_column_int64(stmt, 4)),
+                                     Int(sqlite3_column_int64(stmt, 5)),
+                                     sqlite3_column_double(stmt, 6)))
+                    }
+                }
+                if stmt != nil { sqlite3_finalize(stmt) }
+                sqlite3_close(db)
+            }
+            let nf = NumberFormatter()
+            nf.numberStyle = .decimal
+            func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+            let totalIn = rows.reduce(0) { $0 + $1.input }
+            let cacheR = rows.reduce(0) { $0 + $1.cacheRead }
+            let cacheW = rows.reduce(0) { $0 + $1.cacheWrite }
+            let totalOut = rows.reduce(0) { $0 + $1.output }
+            let calls = rows.reduce(0) { $0 + $1.calls }
+            let cost = rows.reduce(0.0) { $0 + $1.cost }
+            let promptTotal = totalIn + cacheR + cacheW
+            func pct(_ v: Int) -> String {
+                guard promptTotal > 0 else { return "0.0%" }
+                return String(format: "%.1f%%", Double(v) / Double(promptTotal) * 100)
+            }
+            var lines: [String] = []
+            lines.append("Ctx (session prompt) breakdown" + (title.isEmpty ? "" : " · \(title)"))
+            lines.append("")
+            lines.append("Prompt total " + n(promptTotal))
+            lines.append("  Cache read  " + n(cacheR) + "  " + pct(cacheR))
+            lines.append("  Input       " + n(totalIn) + "  " + pct(totalIn))
+            lines.append("  Cache write " + n(cacheW) + "  " + pct(cacheW))
+            lines.append("Output       " + n(totalOut))
+            lines.append("Calls        " + n(calls))
+            lines.append("Cost         " + String(format: "$%.3f", cost))
+            if rows.count > 1 || (rows.first?.task.isEmpty == false) {
+                lines.append("")
+                lines.append("By task")
+                for r in rows {
+                    let name = r.task.isEmpty ? "main" : r.task
+                    let p = r.input + r.cacheRead + r.cacheWrite
+                    lines.append("\(name)  \(n(r.calls)) calls · \(n(p)) prompt · " + String(format: "$%.3f", r.cost))
+                }
+            }
+            lines.append("")
+            lines.append("Ctx = cumulative prompt tokens = Input + Cache read + Cache write")
+            let text = lines.joined(separator: "\n")
+            DispatchQueue.main.async {
+                self?.showTextPopover(anchor: self?.ctxLabel, text: text)
             }
         }
     }
