@@ -714,6 +714,7 @@ final class SessionStore {
     var draft = ""
     var pendingAttachments: [URL] = []
     var customTitle: String?
+    var pendingSeedContext: String?
     var unreadDone = false
     var activities: [Int: [ActivityStep]] = [:]
     var activityExpanded: [Int: Bool] = [:]
@@ -2071,6 +2072,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self?.closeCurrentSession()
                     return nil
                 }
+                if key == "e" {
+                    self?.endSessionAndStartFresh()
+                    return nil
+                }
                 if key == "a" {
                     self?.selectAllInputText()
                     return nil
@@ -2723,6 +2728,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.draft = field.stringValue
         }
         session.pendingAttachments = attachments
+    }
+
+    /// Cmd+E: end the current gateway session (history kept in this tab), note the event in
+    /// the transcript, and rotate the tab onto a fresh session seeded with only the tab topic.
+    private func endSessionAndStartFresh() {
+        if isRunning {
+            statusLabel.stringValue = "Cannot end a running session"
+            return
+        }
+        finishReveal()
+        stopWatchdog()
+        let oldSID = sessionID
+        let topic = (session.customTitle ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        if let sid = oldSID, !sid.isEmpty, loadGatewayConfig() {
+            gatewayRequest(path: "/api/sessions/\(sid)", method: "PATCH", body: ["end_reason": "closed"]) { _ in }
+        }
+        sessionID = nil
+        activeRunID = nil
+        queuedRequests.removeAll()
+        activeRequest = nil
+        activeAssistantIndex = nil
+        interruptedRequest = false
+        pendingApprovals.removeAll()
+        pendingClarifies.removeAll()
+        runState = .idle
+        session.pendingSeedContext = topic.isEmpty
+            ? nil
+            : "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject."
+        let note = topic.isEmpty
+            ? "— Session ended · history kept · new session started —"
+            : "— Session ended · history kept · new session started (topic: \(topic)) —"
+        conversation.append(("event", note))
+        renderTranscript()
+        requestTranscriptScrollToEnd()
+        statusLabel.stringValue = "New session"
+        updateSessionHeader()
+        updateSessionTabs()
+        updateUnreadBadge()
+        saveState()
+        panel.makeFirstResponder(inputField)
     }
 
     @objc private func newSession() {
@@ -3395,7 +3442,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         lastProcessActivity = Date()
         startWatchdog()
         let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
-        startNativeBridge(mode: "run", sessionID: sid, text: request.query, command: nil)
+        var text = request.query
+        if let seed = session.pendingSeedContext, sid == nil {
+            text = seed + "\n\n" + text
+            session.pendingSeedContext = nil
+        }
+        startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil)
     }
 
     private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?) {
@@ -3626,6 +3678,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var body: [String: Any] = ["input": request.query]
         if let topic = topicInstructions(for: targetSession) {
             body["instructions"] = topic
+        }
+        if let seed = targetSession.pendingSeedContext, !(sessionID?.hasPrefix("hermesbar-") == true) {
+            body["instructions"] = ((body["instructions"] as? String).map { $0 + "\n\n" } ?? "") + seed
+            targetSession.pendingSeedContext = nil
         }
         var newSessionID: String?
         if let sid = sessionID, sid.hasPrefix("hermesbar-") {
@@ -5931,6 +5987,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             for (index, item) in conversation.enumerated() {
                 let role = item.0
                 let text = item.1
+                if role == "event" {
+                    let style = NSMutableParagraphStyle()
+                    style.alignment = .center
+                    style.paragraphSpacing = 6
+                    out.append(NSAttributedString(string: text + "\n\n", attributes: [
+                        .font: NSFont.systemFont(ofSize: max(10, fontSize - 2)),
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .paragraphStyle: style
+                    ]))
+                    continue
+                }
                 let isUser = role == "user"
                 let isPlaceholder = !isUser && text.isEmpty && isRunning && activeAssistantIndex == index
                 if !isUser && text.isEmpty && !isPlaceholder { continue }
