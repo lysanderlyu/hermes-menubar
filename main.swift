@@ -948,6 +948,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var usageTodaySpend: String?
     private var contextTokensBySession: [String: Int] = [:]
     private var contextMaxBySession: [String: Int] = [:]
+    private var promptTotalsBySession: [String: Int] = [:]
     private var tokenStatsCache: [String: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, calls: Int, cost: Double)] = [:]
     private var dragTabIndex: Int?
     private var dragTabButton: TabButton?
@@ -1072,6 +1073,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             if let storedMax = UserDefaults.standard.dictionary(forKey: "HermesBarContextMax") as? [String: NSNumber] {
                 for (k, v) in storedMax { contextMaxBySession[k] = v.intValue }
+            }
+            if let storedPrompt = UserDefaults.standard.dictionary(forKey: "HermesBarPromptTotals") as? [String: NSNumber] {
+                for (k, v) in storedPrompt { promptTotalsBySession[k] = v.intValue }
             }
         }
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
@@ -5374,8 +5378,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let costText = String(format: "$%.3f", stats.cost)
         tokLabel.stringValue = "Tok " + AppDelegate.compactTokenCount(ioTotal)
         costLabel.stringValue = "· " + costText
+        if let total = promptTotalsBySession[sid] {
+            ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(total)
+        } else {
+            ctxLabel.stringValue = "· Ctx —"
+        }
         if let used = ctx {
-            ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(used)
             let maxTok = contextMaxBySession[sid] ?? 0
             if maxTok > 0 {
                 let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
@@ -5384,7 +5392,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 winLabel.stringValue = "· Win —"
             }
         } else {
-            ctxLabel.stringValue = "· Ctx —"
             winLabel.stringValue = "· Win —"
         }
     }
@@ -5606,16 +5613,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let usage = event["usage"] as? [String: Any],
               let sid = session.sessionID else { return }
         // `input_tokens` from the gateway is the session-cumulative prompt total (input + cache
-        // read/write), which reaches millions; current context occupancy is `context_used`.
+        // read/write) shown as Ctx; current context occupancy (`context_used`) drives Win%.
+        var changed = false
+        if let total = usage["input_tokens"] as? NSNumber, total.intValue > 0 {
+            promptTotalsBySession[sid] = total.intValue
+            UserDefaults.standard.set(promptTotalsBySession, forKey: "HermesBarPromptTotals")
+            changed = true
+        }
         let used = (usage["context_used"] as? NSNumber)?.intValue ?? 0
-        guard used > 0 else { return }
-        contextTokensBySession[sid] = used
+        if used > 0 {
+            contextTokensBySession[sid] = used
+            UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
+            changed = true
+        }
         if let maxTok = usage["context_max"] as? NSNumber, maxTok.intValue > 0 {
             contextMaxBySession[sid] = maxTok.intValue
             UserDefaults.standard.set(contextMaxBySession, forKey: "HermesBarContextMax")
+            changed = true
         }
-        UserDefaults.standard.set(contextTokensBySession, forKey: "HermesBarContextTokens")
-        refreshCurrentTabTokens()
+        if changed { refreshCurrentTabTokens() }
     }
 
     private static func compactTokenCount(_ n: Int) -> String {
