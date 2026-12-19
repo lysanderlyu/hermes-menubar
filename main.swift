@@ -3751,10 +3751,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.remoteMediaLoading.remove(key)
-                if !ok { self.remoteMediaFailed.insert(key) }
-                if ok, let wanted = self.remoteMediaWanted.removeValue(forKey: key) {
-                    if wanted.action == "preview", let image = self.loadLocalImage(cacheURL.path) {
-                        self.showImagePreview(image: image, title: wanted.title)
+                let host = key.split(separator: "|", maxSplits: 1).first.map(String.init) ?? host
+                let wanted = self.remoteMediaWanted.removeValue(forKey: key)
+                let display = wanted?.title ?? String(cacheURL.lastPathComponent.split(separator: "-", maxSplits: 1).last ?? "")
+                if !ok {
+                    self.remoteMediaFailed.insert(key)
+                    self.logBridgeError("remote fetch failed: \(host) \(remotePath)")
+                    if wanted != nil, !self.isRunning {
+                        self.statusLabel.stringValue = "Cannot fetch \(display) from \(host) — click again to retry"
+                    }
+                } else if let wanted {
+                    if wanted.action == "preview" {
+                        if let image = self.loadLocalImage(cacheURL.path) {
+                            self.showImagePreview(image: image, title: wanted.title)
+                            if !self.isRunning { self.statusLabel.stringValue = "Preview from remote [\(host)]: \(wanted.title)" }
+                        } else if !self.isRunning {
+                            self.statusLabel.stringValue = "Fetched \(wanted.title) but cannot decode it as an image"
+                        }
                     } else if wanted.action == "open" {
                         NSWorkspace.shared.open(cacheURL)
                     }
@@ -8946,11 +8959,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 // Images preview in-app like local ones; fetch the remote copy first if needed.
                 if isImageFile(path) {
+                    logBridgeError("remote click: image \(path) host=\(host) cached=\(FileManager.default.fileExists(atPath: cacheURL.path))")
                     if let image = loadLocalImage(cacheURL.path) {
                         showImagePreview(image: image, title: name)
                         return true
                     }
                     remoteMediaWanted[mediaKey] = ("preview", name)
+                    if !isRunning { statusLabel.stringValue = "Fetching \(name) from \(host)…" }
                     _ = resolveMediaPath(path)
                     return true
                 }
@@ -8964,7 +8979,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     NSWorkspace.shared.open(cacheURL)
                     return true
                 }
+                logBridgeError("remote click: binary \(path) host=\(host)")
                 remoteMediaWanted[mediaKey] = ("open", name)
+                if !isRunning { statusLabel.stringValue = "Fetching \(name) from \(host)…" }
                 _ = resolveMediaPath(path)
                 return true
             }
