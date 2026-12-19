@@ -526,8 +526,15 @@ final class ClickableTextView: NSTextView {
         let rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
         guard rect.width > 0, rect.height > 0 else { return nil }
         let origin = textContainerOrigin
-        let w: CGFloat = 54, h: CGFloat = 22
-        return NSRect(x: origin.x + rect.maxX - w - 8, y: origin.y + rect.minY + 6, width: w, height: h)
+        let w: CGFloat = 50
+        let singleLine = !block.source.contains("\n")
+        let h: CGFloat = singleLine ? 20 : 22
+        let y: CGFloat = singleLine
+            ? origin.y + rect.minY + max(3, (rect.height - h) / 2)
+            : origin.y + rect.minY + 6
+        // boundingRect excludes the block's 68 pt right padding gutter; put the
+        // button inside that gutter, 10 pt past the text and 8 pt from the edge.
+        return NSRect(x: origin.x + rect.maxX + 10, y: y, width: w, height: h)
     }
 
     private func drawCodeCopyButtons() {
@@ -546,7 +553,7 @@ final class ClickableTextView: NSTextView {
             path.lineWidth = 1
             path.stroke()
             let title = copied ? "Copied" : "Copy"
-            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            let font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
             let color: NSColor = copied ? .systemGreen : NSColor.labelColor.withAlphaComponent(0.8)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = (title as NSString).size(withAttributes: attrs)
@@ -8791,20 +8798,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let longestLine = codeSource.components(separatedBy: "\n")
                             .map { ($0 as NSString).size(withAttributes: [.font: mono]).width }
                             .max() ?? 0
-                        if isSingleLineCode, contentWidth > 0 {
-                            // Short one-liners hug their text instead of stretching to the full
-                            // bubble width, so the Copy button sits right beside the code.
-                            let fit = min(contentWidth - 16, max(80, ceil(longestLine) + 72))
-                            table.setContentWidth(fit, type: .absoluteValueType)
-                        } else if contentWidth > 0 {
-                            table.setContentWidth(max(80, contentWidth - 16), type: .absoluteValueType)
+                        if contentWidth > 0 {
+                            if isSingleLineCode {
+                                // Table content width includes the 8 pt left + 68 pt right
+                                // padding (Copy gutter), so hug the code line plus padding.
+                                let fit = min(contentWidth, max(80, ceil(longestLine) + 76))
+                                table.setContentWidth(fit, type: .absoluteValueType)
+                            } else {
+                                table.setContentWidth(max(80, contentWidth), type: .absoluteValueType)
+                            }
                         } else {
                             table.setContentWidth(100, type: .percentageValueType)
                         }
                         let box = NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)
                         box.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06)
                         box.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
-                        box.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
+                        // Reserve a right gutter for the Copy button so code never runs under it.
+                        box.setWidth(68, type: .absoluteValueType, for: .padding, edge: .maxX)
                         box.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
                         box.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
                         p.textBlocks = [box]
