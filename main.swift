@@ -1890,7 +1890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .font: NSFont.systemFont(ofSize: 14, weight: .medium),
             .foregroundColor: NSColor.secondaryLabelColor
         ])
-        addTabButton.toolTip = "New chat"
+        addTabButton.toolTip = "New tab: ⌘T L local · ⌘T R remote (SSH)"
         addTabButton.translatesAutoresizingMaskIntoConstraints = false
         addTabButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
         addTabButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -2346,7 +2346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
-            menu.addItem(makeMenuItem("New Remote Tab…", #selector(addRemoteHostFromMenu)))
+            menu.addItem(makeMenuItem("Add SSH Remote Host…", #selector(addRemoteHostFromMenu)))
             menu.addItem(makeMenuItem("End Session (Keep History)…", #selector(closeCurrentSessionPrompt)))
             menu.addItem(NSMenuItem.separator())
             let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
@@ -3048,15 +3048,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let hosts = remoteHosts
                 if hosts.isEmpty {
                     cancelTabChord()
-                    statusLabel.stringValue = "No remote hosts — click + → Add Remote Host…"
+                    addRemoteHostFromMenu()
                 } else {
                     tabChordStage = 2
                     let list = hosts.prefix(9).enumerated().map { "\($0.offset + 1) \($0.element)" }.joined(separator: "  ·  ")
-                    statusLabel.stringValue = "Remote host: " + list
+                    statusLabel.stringValue = "Remote host: " + list + "  ·  A add host"
                 }
                 return true
             }
         case 2:
+            if key == "a" || key == "+" {
+                cancelTabChord()
+                addRemoteHostFromMenu()
+                return true
+            }
             if let n = Int(key), n >= 1, n <= min(9, remoteHosts.count) {
                 let host = remoteHosts[n - 1]
                 cancelTabChord()
@@ -3077,22 +3082,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         menu.addItem(local)
         let hosts = remoteHosts
         menu.addItem(.separator())
+        let header = NSMenuItem(title: hosts.isEmpty ? "Remote tabs (SSH) — none yet" : "Remote tabs (SSH)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
         if hosts.isEmpty {
-            let none = NSMenuItem(title: "No remote hosts yet — add one below", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            menu.addItem(none)
+            let add = NSMenuItem(title: "＋ Add SSH Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
+            add.target = self
+            menu.addItem(add)
         } else {
             for (i, host) in hosts.enumerated() {
-                let item = NSMenuItem(title: "Remote \(i + 1). \(host)   ⌘T R \(i + 1)", action: #selector(newRemoteTabFromMenu(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: "New Tab on \(i + 1). \(host)   ⌘T R \(i + 1)", action: #selector(newRemoteTabFromMenu(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = i
                 menu.addItem(item)
             }
+            menu.addItem(.separator())
+            let add = NSMenuItem(title: "＋ Add SSH Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
+            add.target = self
+            menu.addItem(add)
         }
-        menu.addItem(.separator())
-        let add = NSMenuItem(title: "Add Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
-        add.target = self
-        menu.addItem(add)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 2), in: sender)
     }
 
@@ -3107,7 +3115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func addRemoteHostFromMenu() {
         let alert = NSAlert()
         alert.messageText = "Add SSH Remote Host"
-        alert.informativeText = "Use your ~/.ssh/config alias or user@host. Key-based, non-interactive ssh must already work."
+        alert.informativeText = "Enter the host you use with ssh: a ~/.ssh/config alias (e.g. macos — use one for non-22 ports) or user@host. Key-based ssh must work without a password prompt. After adding, press ⌘T R 1 to open a remote tab."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         field.placeholderString = "user@host or ssh alias"
         field.stringValue = UserDefaults.standard.string(forKey: "HermesBarLastRemoteHost") ?? ""
