@@ -870,6 +870,10 @@ final class SessionStore {
     var lastRequest: PendingRequest?
     var remoteOffline = false
     var remoteBusy = false
+    var autoReconnectTimer: Timer?
+    var autoReconnectAttempt = 0
+    let autoReconnectMax = 5
+    var autoReconnecting = false
     var probeInFlight = false
     var lastProbeAt: Date?
     /// Last seen gateway event-stream cursor for this session ("replay_epoch", "last_sequence").
@@ -4710,7 +4714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scheduleStateSave()
     }
 
-    private func startNativeGatewayRun(_ request: PendingRequest, reattach: Bool = false) {
+    private func startNativeGatewayRun(_ request: PendingRequest, reattach: Bool = false, autoReconnect: Bool = false) {
         gatewayRunFinished = false
         activeRunID = "local-gateway"
         lastProcessActivity = Date()
@@ -4728,11 +4732,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil,
-                          inputID: request.requestID, reattach: reattach)
+                          inputID: request.requestID, reattach: reattach, autoReconnect: autoReconnect)
     }
 
     private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?,
-                                   inputID: String? = nil, reattach: Bool = false) {
+                                   inputID: String? = nil, reattach: Bool = false, autoReconnect: Bool = false) {
         stopNativeBridge()
         nativeBridgeBuffer = ""
         nativeBridgeErrorText = ""
@@ -4743,7 +4747,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let p = Process()
         if let host = targetSession.remoteHost, !host.isEmpty {
             guard ensureRemoteBridge(host: host) else {
-                failGatewayRun("Cannot reach \(host) via ssh (or copy the bridge script there)")
+                if autoReconnect {
+                    startAutoReconnect(reason: "ssh unreachable")
+                } else {
+                    failGatewayRun("Cannot reach \(host) via ssh (or copy the bridge script there)")
+                }
                 return
             }
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
@@ -4882,6 +4890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.silentSlash = false
                     if self.isRunning && !self.gatewayRunFinished {
                         if self.interruptedRequest {
+                            self.cancelAutoReconnect()
                             self.finishGatewayRun(status: .stopped, message: "Interrupted")
                         } else if mode == "slash" {
                             if proc.terminationStatus != 0
@@ -4893,6 +4902,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             } else {
                                 self.finishGatewayRun(status: .done, message: "Done")
                             }
+                        } else if let host = self.session.remoteHost, !host.isEmpty {
+                            // Remote reply lost its ssh stream mid-turn: auto-reconnect instead of failing.
+                            let reason = proc.terminationStatus == 0
+                                ? "bridge ended without a terminal event"
+                                : (errText.isEmpty ? "ssh exited \(proc.terminationStatus)" : String(errText.suffix(160)))
+                            self.startAutoReconnect(reason: reason)
                         } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                             let msg = errText.isEmpty ? "gateway bridge exited (\(proc.terminationStatus))" : String(errText.suffix(200))
                             self.markRemoteOffline()
@@ -4916,7 +4931,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } catch {
             nativeBridgeProcess = nil
             nativeBridgeInput = nil
-            failGatewayRun("Cannot start gateway bridge: \(error.localizedDescription)")
+            if autoReconnect {
+                startAutoReconnect(reason: "cannot start bridge: \(error.localizedDescription)")
+            } else {
+                failGatewayRun("Cannot start gateway bridge: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -4955,6 +4974,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.remoteOffline = false
             session.remoteBusy = false
             updateSessionHeader()
+        }
+        if name != "replay.cursor", session.autoReconnectAttempt > 0 || session.autoReconnecting {
+            // Real progress after a reconnect: reset the outage counter. (replay.cursor is
+            // sent on every attach, even a handshake that dies right after, so it does not count.)
+            session.autoReconnectTimer?.invalidate()
+            session.autoReconnectTimer = nil
+            session.autoReconnecting = false
+            session.autoReconnectAttempt = 0
+            if !suppressUI, runState == .running, panel?.isVisible == true {
+                statusLabel.stringValue = "Replying…"
+            }
         }
         switch name {
         case "session.created":
@@ -5405,6 +5435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func finishGatewayRun(status: RunState, message: String) {
         guard isRunning, !gatewayRunFinished else { return }
         gatewayRunFinished = true
+        cancelAutoReconnect()
         if !suppressUI { stopWatchdog() }
         if !suppressUI { closeActiveApproval() }
         gatewaySession?.invalidateAndCancel()
@@ -5449,6 +5480,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         refreshTabsSoon()
         finishOrNext()
+    }
+
+    private func autoReconnectBackoff(_ attempt: Int) -> TimeInterval {
+        switch attempt {
+        case 1: return 1
+        case 2: return 2
+        case 3: return 4
+        case 4: return 8
+        default: return 8
+        }
+    }
+
+    private func cancelAutoReconnect() {
+        session.autoReconnectTimer?.invalidate()
+        session.autoReconnectTimer = nil
+        session.autoReconnectAttempt = 0
+        session.autoReconnecting = false
+    }
+
+    /// A remote reply lost its ssh stream before any terminal event. Keep the turn running
+    /// locally (partial text stays) and reattach automatically, at most 5 attempts with
+    /// backoff. Reattach replays missed gateway frames and submits the same input_id, so a
+    /// turn that kept running remotely is continued instead of duplicated.
+    private func startAutoReconnect(reason: String) {
+        let target = session
+        withSession(target) {
+            guard isRunning, !gatewayRunFinished, !interruptedRequest else { return }
+            guard let host = session.remoteHost, !host.isEmpty else { return }
+            if session.autoReconnectAttempt >= session.autoReconnectMax {
+                let msg = "Error: connection to \(host) lost (\(session.autoReconnectMax) reconnect attempts failed)"
+                logBridgeError("auto-reconnect giving up host=\(host): \(reason)")
+                cancelAutoReconnect()
+                markRemoteOffline()
+                finishGatewayRun(status: .failed, message: msg)
+                return
+            }
+            session.autoReconnectTimer?.invalidate()
+            session.autoReconnecting = true
+            markRemoteOffline()
+            let attempt = session.autoReconnectAttempt + 1
+            session.autoReconnectAttempt = attempt
+            let delay = autoReconnectBackoff(attempt)
+            logBridgeError("auto-reconnect \(attempt)/\(session.autoReconnectMax) host=\(host) delay=\(delay)s reason=\(reason)")
+            if !suppressUI {
+                statusLabel.stringValue = "Connection lost — reconnecting \(attempt)/\(session.autoReconnectMax) in \(Int(delay))s…"
+            }
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self, weak target] _ in
+                guard let self, let target else { return }
+                target.autoReconnectTimer = nil
+                self.withSession(target) {
+                    guard self.isRunning, !self.gatewayRunFinished, !self.interruptedRequest else { return }
+                    guard let request = self.activeRequest else {
+                        self.cancelAutoReconnect()
+                        self.finishGatewayRun(status: .failed, message: "Error: connection lost")
+                        return
+                    }
+                    if !self.suppressUI {
+                        self.statusLabel.stringValue = "Reconnecting \(self.session.autoReconnectAttempt)/\(self.session.autoReconnectMax)…"
+                    }
+                    self.lastProcessActivity = Date()
+                    self.startNativeGatewayRun(request, reattach: true, autoReconnect: true)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            session.autoReconnectTimer = timer
+            updateSessionHeader()
+            refreshTabsSoon()
+            updateUnreadBadge()
+        }
     }
 
     /// A remote tab's bridge died without producing a usable reply: flag the tab as offline
@@ -5904,13 +6004,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         let idle = Int(Date().timeIntervalSince(lastProcessActivity))
-        if idle >= 120 {
+        if idle >= 120, !session.autoReconnecting, session.autoReconnectTimer == nil {
             statusLabel.stringValue = "No output for \(idle / 60)m"
         }
     }
 
     private func interruptCurrentRequest() {
         guard isRunning else { return }
+        cancelAutoReconnect()
         interruptedRequest = true
         statusLabel.stringValue = "Interrupted"
         if useGatewayMode, let runID = activeRunID {
