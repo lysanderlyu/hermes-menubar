@@ -74,6 +74,7 @@ struct PersistedSession: Codable {
     let messageTimes: [String: Double]?
     let replayEpoch: String?
     let replaySeq: Int?
+    let inputHistory: [String]?
 }
 
 struct PersistedState: Codable {
@@ -85,11 +86,12 @@ struct PersistedState: Codable {
     let sessions: [PersistedSession]?
     let currentSessionIndex: Int?
     let pendingAttachments: [String]?
+    let inputHistory: [String]?
 
     init(sessionID: String?, conversation: [[String]], draft: String? = nil,
          queued: [PersistedPending]? = nil, attachmentMap: [String: [String]]? = nil,
          sessions: [PersistedSession]? = nil, currentSessionIndex: Int? = nil,
-         pendingAttachments: [String]? = nil) {
+         pendingAttachments: [String]? = nil, inputHistory: [String]? = nil) {
         self.sessionID = sessionID
         self.conversation = conversation
         self.draft = draft
@@ -98,6 +100,7 @@ struct PersistedState: Codable {
         self.sessions = sessions
         self.currentSessionIndex = currentSessionIndex
         self.pendingAttachments = pendingAttachments
+        self.inputHistory = inputHistory
     }
 }
 
@@ -1382,12 +1385,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if let atBottom = ps.scrollAtBottom { item.scrollAtBottom = atBottom }
                 item.replayEpoch = ps.replayEpoch
                 item.replaySeq = ps.replaySeq
+                item.inputHistory = ps.inputHistory ?? []
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
         } else {
             let item = SessionStore()
             item.sessionID = state.sessionID
+            item.inputHistory = state.inputHistory ?? []
             item.conversation = state.conversation.compactMap { pair in
                 guard pair.count == 2 else { return nil }
                 return (pair[0], pair[1])
@@ -1824,7 +1829,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     scrollAtBottom: item.scrollAtBottom,
                                     messageTimes: times,
                                     replayEpoch: item.replayEpoch,
-                                    replaySeq: item.replaySeq)
+                                    replaySeq: item.replaySeq,
+                                    inputHistory: item.inputHistory.isEmpty ? nil : item.inputHistory)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -1840,7 +1846,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                    attachmentMap: map.isEmpty ? nil : map,
                                    sessions: storedSessions,
                                    currentSessionIndex: currentIndex,
-                                   pendingAttachments: current.pendingAttachments.isEmpty ? nil : current.pendingAttachments.map { $0.path })
+                                   pendingAttachments: current.pendingAttachments.isEmpty ? nil : current.pendingAttachments.map { $0.path },
+                                   inputHistory: current.inputHistory.isEmpty ? nil : current.inputHistory)
         let url = stateURL
         let backup = backupStateURL
         let writeState = {
