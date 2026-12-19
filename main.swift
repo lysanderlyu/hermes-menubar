@@ -7934,7 +7934,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return false }
         if isDir.boolValue { return true }
+        return textLikePath(url.path)
+    }
+
+    /// True for extensions HermesBar opens in nvim (text/code/config); extensionless paths (e.g.
+    /// a directory or Makefile) count as openable too — needed for remote tabs where `stat`
+    /// cannot run locally.
+    private func textLikePath(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
         let ext = url.pathExtension.lowercased()
+        if ext.isEmpty { return true }
         let codeExts: Set<String> = ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "py", "rb", "pl",
                                      "js", "jsx", "ts", "tsx", "go", "rs", "java", "kt", "kts", "scala",
                                      "sh", "bash", "zsh", "fish", "mk", "makefile", "cmake", "gradle",
@@ -8005,10 +8014,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         TISSelectInputSource(prev)
     }
 
-    private func openInTerminalWithNvim(_ path: String) {
+    private func openInTerminalWithNvim(_ path: String, host: String? = nil) {
         var isDir: ObjCBool = false
         _ = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
         let targetDir = isDir.boolValue ? path : (path as NSString).deletingLastPathComponent
+        // Remote tab: the path lives on the SSH host — run nvim there via `ssh -t`.
+        let remoteHost = (host?.isEmpty == false) ? host! : nil
+        let remoteCmd: String? = remoteHost.map { h in
+            let dir = targetDir.isEmpty ? "/" : targetDir
+            return "cd " + shellQuoted(dir) + " && nvim " + shellQuoted(path)
+        }
         // Prefer kitty when installed: opening a window with `open -na kitty --args ...`
         // needs no Automation permission and launches `nvim <path>` directly.
         let kittyApps = ["/Applications/kitty.app", NSHomeDirectory() + "/Applications/kitty.app"]
@@ -8017,7 +8032,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             switchInputToEnglishForKitty()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", targetDir, "-e", "nvim", path]
+            if let remoteHost = remoteHost, let remoteCmd = remoteCmd {
+                p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", NSHomeDirectory(), "-e", "/usr/bin/ssh", "-t"] + sshOptions + [remoteHost, remoteCmd]
+            } else {
+                p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", targetDir, "-e", "nvim", path]
+            }
             try? p.run()
             return
         }
@@ -8026,7 +8045,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let scriptsDir = appSupportDirectory.appendingPathComponent("scripts", isDirectory: true)
         try? FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
         let scriptURL = scriptsDir.appendingPathComponent("open-nvim-\(UUID().uuidString.prefix(8)).command")
-        let body = "#!/bin/zsh -l\nexec nvim " + quoted + "\n"
+        let body: String
+        if let remoteHost = remoteHost, let remoteCmd = remoteCmd {
+            let opts = sshOptions.joined(separator: " ")
+            body = "#!/bin/zsh -l\nexec /usr/bin/ssh -t " + opts + " " + shellQuoted(remoteHost) + " " + shellQuoted(remoteCmd) + "\n"
+        } else {
+            body = "#!/bin/zsh -l\nexec nvim " + quoted + "\n"
+        }
         do {
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
@@ -8080,6 +8105,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if url.isFileURL {
             let path = url.path
+            if let host = session.remoteHost, !host.isEmpty {
+                // Paths in a remote tab live on the SSH host; text/dir links open nvim there.
+                if textLikePath(path) {
+                    openInTerminalWithNvim(path, host: host)
+                    return true
+                }
+                return false
+            }
             if isImageFile(path), let image = loadLocalImage(path) {
                 showImagePreview(image: image, title: url.lastPathComponent)
                 return true
