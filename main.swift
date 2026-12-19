@@ -801,7 +801,11 @@ final class ClickableTextView: NSTextView {
 
     @objc private func copyFile(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        copyURLFileToPasteboard(url)
+        if let d = delegate as? AppDelegate {
+            d.copyFileLink(url)
+        } else {
+            copyURLFileToPasteboard(url)
+        }
     }
 }
 
@@ -3832,6 +3836,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             }
                         } else if wanted.action == "open" {
                             NSWorkspace.shared.open(cacheURL)
+                        } else if wanted.action == "copy" {
+                            copyURLFileToPasteboard(cacheURL)
+                            if !self.isRunning { self.statusLabel.stringValue = "Copied \(wanted.title) from \(host)" }
                         }
                     }
                 }
@@ -3839,6 +3846,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.renderTranscript()
             }
         }
+    }
+
+    /// "Copy File" for a transcript file link. Local files go straight to the pasteboard; a
+    /// remote-tab path is fetched over ssh into the remote media cache first, then the local
+    /// copy is put on the pasteboard so Finder can paste it.
+    func copyFileLink(_ url: URL) {
+        let path = url.path
+        if case .remoteHost(let host) = fileLinkOrigin(path) {
+            guard let local = normalizedLocalPath(path) else { return }
+            let cacheURL = remoteMediaCacheURL(host: host, path: local)
+            let name = url.lastPathComponent
+            if FileManager.default.fileExists(atPath: cacheURL.path) {
+                copyURLFileToPasteboard(cacheURL)
+                if !isRunning { statusLabel.stringValue = "Copied \(name) from \(host)" }
+                return
+            }
+            let mediaKey = "\(host)|\(cacheURL.lastPathComponent)"
+            remoteMediaFailed.remove(mediaKey)
+            remoteMediaWanted[mediaKey] = ("copy", name)
+            if !isRunning { statusLabel.stringValue = "Copying \(name) from \(host)…" }
+            logBridgeError("copy remote file: \(path) host=\(host)")
+            _ = resolveMediaPath(path)
+            return
+        }
+        copyURLFileToPasteboard(url)
     }
 
     private func remoteHome(_ host: String) -> String? {
