@@ -20,6 +20,12 @@ Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electr
 
 ![File preview card](docs/screenshots/file-preview.png)
 
+**Menu-bar status — approvals, clarify, running/queued, unread done, stopped, error (combined across tabs with `·`)**
+
+![HermesBar menu-bar states](docs/screenshots/menubar-status.png)
+
+The status item aggregates every tab: `Approval` / `Clarify` while a tab waits for you, `Running`, `Running +N` (queued messages in the active tab) or `Running N` (multiple tabs replying), and `Done` / `Done N` / `Stopped` / `Error` for replies finished while the panel was hidden or inactive. Unread badges clear as soon as the tab is viewed; approval/clarify stay until answered. Remote-tab connectivity shows on the tab header instead: `Remote [<host>]`, `· offline`, or `· busy` (a turn still running on the host). Items render with the real `NSStatusItem` button; the sheet above is a reference chart of all states.
+
 ## Features
 
 - Menu-bar icon defaults to a monochrome chat-bubbles template; right-click → `Choose Icon…` to pick any image, or `Reset Icon` to restore the default.
