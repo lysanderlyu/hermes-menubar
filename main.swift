@@ -2378,8 +2378,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         savePanelFrame()
         resizeRenderTimer?.invalidate()
         let timer = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in
-            self?.resizeRenderTimer = nil
-            self?.renderTranscript()
+            guard let self = self else { return }
+            self.resizeRenderTimer = nil
+            // A narrower panel re-wraps the draft; re-measure the composer after layout so
+            // the last wrapped line is not clipped (it used to keep the old height).
+            self.panel.layoutIfNeeded()
+            self.updateInputHeight()
+            self.panel.layoutIfNeeded()
+            self.renderTranscript()
         }
         RunLoop.main.add(timer, forMode: .common)
         resizeRenderTimer = timer
@@ -3226,28 +3232,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateInputHeight() {
         guard inputHeight != nil, inputField != nil else { return }
-        // Read the live field-editor text (stringValue can be stale mid-edit, which made a
-        // Shift+Return line break never grow the composer). Width comes from the editor's
-        // text container so wrapping matches what is actually laid out.
         let editor = inputField.currentEditor() as? NSTextView
-        let live = editor?.string ?? inputField.stringValue
         let font = (editor?.typingAttributes[.font] as? NSFont) ?? inputField.font ?? NSFont.systemFont(ofSize: fontSize)
-        let sample = live.isEmpty ? " " : live
-        let editorWidth = (editor?.textContainer?.containerSize.width ?? 0) - 2 * (editor?.textContainer?.lineFragmentPadding ?? 0)
-        let width = max(120, editorWidth > 40 ? editorWidth : inputField.bounds.width - 12)
-        let rect = (sample as NSString).boundingRect(
-            with: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        )
-        // Size the box from the font's real line height (one line must fit even at large fonts;
-        // five lines is the cap and it scales with the font).
         let lineHeight = ceil(("Ag" as NSString).size(withAttributes: [.font: font]).height)
         let minHeight = max(32, lineHeight + 14)
         let maxHeight = min(260, max(120, lineHeight * 5 + 16))
-        let target = min(maxHeight, max(minHeight, ceil(rect.height) + 12))
+        var needed: CGFloat
+        if let editor = editor, let lm = editor.layoutManager, let tc = editor.textContainer {
+            // Measure what the layout manager actually laid out: wrapping, hard newlines,
+            // IME marked text and a trailing empty line are all included, so the box can
+            // never end up one line short (which made the editor scroll and slice the top line).
+            lm.ensureLayout(for: tc)
+            needed = ceil(lm.usedRect(for: tc).height) + 12
+        } else {
+            let live = inputField.stringValue
+            let sample = live.isEmpty ? " " : live
+            let width = max(120, inputField.bounds.width - 12)
+            let rect = (sample as NSString).boundingRect(
+                with: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]
+            )
+            needed = ceil(rect.height) + 12
+        }
+        let target = min(maxHeight, max(minHeight, needed))
         if abs(inputHeight.constant - target) > 0.5 {
             inputHeight.constant = target
+        }
+        // Past the five-line cap the box stays put and the field editor scrolls instead.
+        let overflow = needed > maxHeight + 0.5
+        if inputField.cell?.isScrollable != overflow {
+            inputField.cell?.isScrollable = overflow
+            editor?.isVerticallyResizable = !overflow
         }
         let buttonHeight = min(40, max(28, target - 2))
         if abs(sendButtonHeight.constant - buttonHeight) > 0.5 {
