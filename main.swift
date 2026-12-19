@@ -4302,6 +4302,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func sendMessage() {
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
+        if session.autoReconnecting {
+            // Until the dropped remote reply reconnects, this tab stays locked to that turn:
+            // sending now would start a second turn next to the one being reattached. The user
+            // can open a new chat/tab to send immediately.
+            if !suppressUI {
+                statusLabel.stringValue = "Connection lost — reconnecting \(session.autoReconnectAttempt)/\(session.autoReconnectMax)… wait, or start a new chat to send"
+            }
+            return
+        }
         recordInputHistory(text)
 
         if attachments.isEmpty, !pendingApprovals.isEmpty, let number = Int(text), number >= 1 {
