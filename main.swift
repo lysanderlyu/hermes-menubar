@@ -7272,16 +7272,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         table.numberOfColumns = 1
                         table.layoutAlgorithm = .fixedLayoutAlgorithm
                         if contentWidth > 0 {
-                            table.setContentWidth(max(80, contentWidth - 16), type: .absolute)
+                            table.setContentWidth(max(80, contentWidth - 16), type: .absoluteValueType)
                         } else {
-                            table.setContentWidth(100, type: .percentage)
+                            table.setContentWidth(100, type: .percentageValueType)
                         }
                         let box = NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)
                         box.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06)
-                        box.setWidth(8, type: .absolute, for: .padding, edge: .minX)
-                        box.setWidth(8, type: .absolute, for: .padding, edge: .maxX)
-                        box.setWidth(5, type: .absolute, for: .padding, edge: .minY)
-                        box.setWidth(5, type: .absolute, for: .padding, edge: .maxY)
+                        box.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
+                        box.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
+                        box.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
+                        box.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
                         p.textBlocks = [box]
                         parsed.addAttributes([
                             .font: mono,
@@ -7405,7 +7405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let table = NSTextTable()
             table.numberOfColumns = colCount
             table.layoutAlgorithm = .fixedLayoutAlgorithm
-            table.setContentWidth(max(60, widths.reduce(0, +)), type: .absolute)
+            table.setContentWidth(max(60, widths.reduce(0, +)), type: .absoluteValueType)
             table.collapsesBorders = false
             table.hidesEmptyCells = false
             let out = NSMutableAttributedString()
@@ -7414,11 +7414,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let font = isHeader ? headerFont : bodyFont
                 for c in 0..<colCount {
                     let block = NSTextTableBlock(table: table, startingRow: ri, rowSpan: 1, startingColumn: c, columnSpan: 1)
-                    block.setContentWidth(widths[c], type: .absolute)
-                    block.setWidth(5, type: .absolute, for: .padding)
-                    block.setWidth(0.25, type: .absolute, for: .border)
+                    block.setContentWidth(widths[c], type: .absoluteValueType)
+                    block.setWidth(5, type: .absoluteValueType, for: .padding)
+                    block.setWidth(0.25, type: .absoluteValueType, for: .border)
                     block.setBorderColor(NSColor.separatorColor.withAlphaComponent(0.6))
-                    block.verticalAlignment = .middle
+                    block.verticalAlignment = .middleAlignment
                     if isHeader {
                         block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08)
                     } else if ri % 2 == 0 {
