@@ -31,6 +31,7 @@ struct PersistedPending: Codable {
     let userVisible: String
     let imagePath: String?
     let attachmentPaths: [String]?
+    let requestID: String?
 }
 
 struct ActivityStep: Codable {
@@ -98,17 +99,26 @@ struct PersistedState: Codable {
     }
 }
 
+func newRequestID() -> String {
+    UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+}
+
 struct PendingRequest {
     let query: String
     let userVisible: String
     let imagePath: String?
     let attachmentPaths: [String]
+    /// Stable admission identity: a retry submits the same id, so the gateway replays the
+    /// existing admission instead of running the turn twice.
+    let requestID: String
 
-    init(query: String, userVisible: String, imagePath: String? = nil, attachmentPaths: [String] = []) {
+    init(query: String, userVisible: String, imagePath: String? = nil, attachmentPaths: [String] = [],
+         requestID: String = newRequestID()) {
         self.query = query
         self.userVisible = userVisible
         self.imagePath = imagePath
         self.attachmentPaths = attachmentPaths
+        self.requestID = requestID
     }
 }
 
@@ -1287,6 +1297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private var stateURL: URL { appSupportDirectory.appendingPathComponent("state.json") }
+    private var backupStateURL: URL { appSupportDirectory.appendingPathComponent("state.json.bak") }
 
     private func savePanelFrame() {
         guard panelReady, let panel = panel else { return }
@@ -1302,8 +1313,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func loadState() {
-        guard let data = try? Data(contentsOf: stateURL),
-              let state = try? JSONDecoder().decode(PersistedState.self, from: data) else { return }
+        let fm = FileManager.default
+        func decodeState(_ url: URL) -> PersistedState? {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(PersistedState.self, from: data)
+        }
+        var loaded = decodeState(stateURL)
+        if loaded == nil {
+            if fm.fileExists(atPath: stateURL.path) {
+                // Corrupt or undecodable: keep the bad copy for inspection, then fall back to
+                // the last good backup instead of silently starting blank.
+                let stamp = Int(Date().timeIntervalSince1970)
+                let corrupt = appSupportDirectory.appendingPathComponent("state.json.corrupt-\(stamp)")
+                try? fm.moveItem(at: stateURL, to: corrupt)
+                loaded = decodeState(backupStateURL)
+                logBridgeError("state.json unreadable; moved to \(corrupt.lastPathComponent); backup "
+                               + (loaded == nil ? "missing" : "restored"))
+            } else {
+                loaded = decodeState(backupStateURL)
+            }
+        }
+        guard let state = loaded else { return }
         if let stored = state.sessions, !stored.isEmpty {
             sessions = stored.map { ps in
                 let item = SessionStore()
@@ -1315,7 +1345,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 item.draft = ps.draft ?? ""
                 item.queuedRequests = (ps.queued ?? []).map {
                     PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
-                                   attachmentPaths: $0.attachmentPaths ?? [])
+                                   attachmentPaths: $0.attachmentPaths ?? [],
+                                   requestID: $0.requestID ?? newRequestID())
                 }
                 for (key, value) in ps.attachmentMap ?? [:] {
                     if let idx = Int(key) { item.messageAttachments[idx] = value }
@@ -1353,7 +1384,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             item.draft = state.draft ?? ""
             item.queuedRequests = (state.queued ?? []).map {
                 PendingRequest(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
-                               attachmentPaths: $0.attachmentPaths ?? [])
+                               attachmentPaths: $0.attachmentPaths ?? [],
+                               requestID: $0.requestID ?? newRequestID())
             }
             for (key, value) in state.attachmentMap ?? [:] {
                 if let idx = Int(key) { item.messageAttachments[idx] = value }
@@ -1756,7 +1788,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let storedSessions = sessions.map { item -> PersistedSession in
             let pending = item.queuedRequests.map {
                 PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
-                                 attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
+                                 attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths,
+                                 requestID: $0.requestID)
             }
             let map = Dictionary(uniqueKeysWithValues: item.messageAttachments.map { (String($0.key), $0.value) })
             let acts = item.activities.isEmpty ? nil : Dictionary(uniqueKeysWithValues: item.activities.map { (String($0.key), $0.value) })
@@ -1779,7 +1812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let current = session
         let pending = current.queuedRequests.map {
             PersistedPending(query: $0.query, userVisible: $0.userVisible, imagePath: $0.imagePath,
-                             attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths)
+                             attachmentPaths: $0.attachmentPaths.isEmpty ? nil : $0.attachmentPaths,
+                             requestID: $0.requestID)
         }
         let map = Dictionary(uniqueKeysWithValues: current.messageAttachments.map { (String($0.key), $0.value) })
         let state = PersistedState(sessionID: current.sessionID,
@@ -1791,9 +1825,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                    currentSessionIndex: currentIndex,
                                    pendingAttachments: current.pendingAttachments.isEmpty ? nil : current.pendingAttachments.map { $0.path })
         let url = stateURL
+        let backup = backupStateURL
         let writeState = {
-            guard let data = try? JSONEncoder().encode(state) else { return }
-            try? data.write(to: url, options: .atomic)
+            guard let data = try? JSONEncoder().encode(state) else {
+                self.logBridgeError("state save failed: encode error")
+                return
+            }
+            // Keep the last good copy so a bad write or a truncated file can be recovered.
+            if let existing = try? Data(contentsOf: url), !existing.isEmpty {
+                try? existing.write(to: backup, options: .atomic)
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                self.logBridgeError("state save failed: \(error.localizedDescription)")
+            }
         }
         if sync {
             stateSaveQueue.sync(execute: writeState)
@@ -3443,7 +3489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     /// Command string for running the bridge through ssh on the remote host.
-    private func remoteBridgeCommand(mode: String, sid: String?, text: String?, command: String?) -> String {
+    private func remoteBridgeCommand(mode: String, sid: String?, text: String?, command: String?,
+                                     inputID: String? = nil) -> String {
         var parts = [
             "PYTHONPATH=\"$HOME/.hermes/hermes-agent\"",
             "HERMES_HOME=\"$HOME/.hermes\"",
@@ -3455,8 +3502,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             parts += ["--session-id", shellQuoted(sid)]
         }
         if mode == "run" {
-            let b64 = Data((text ?? "").utf8).base64EncodedString()
-            parts += ["--prompt-b64", b64]
+            // Prompt is written as one JSON line to stdin (no argv limit, not visible in ps);
+            // the stable input id makes a retry replay the admission instead of re-running it.
+            if let inputID, !inputID.isEmpty {
+                parts += ["--input-id", shellQuoted(inputID)]
+            }
+            parts += ["--prompt-stdin"]
         } else {
             parts += ["--command", shellQuoted(command ?? "")]
         }
@@ -4485,16 +4536,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 text = Self.topicSeedText(topic) + "\n\n" + text
             }
         }
-        startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil)
+        startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil, inputID: request.requestID)
     }
 
-    private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?) {
+    private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?,
+                                   inputID: String? = nil) {
         stopNativeBridge()
         nativeBridgeBuffer = ""
         nativeBridgeErrorText = ""
         nativeBridgeMode = mode
         nativeBridgeTempFile = nil
         let targetSession = session
+        var promptOverStdin = false
         let p = Process()
         if let host = targetSession.remoteHost, !host.isEmpty {
             guard ensureRemoteBridge(host: host) else {
@@ -4502,7 +4555,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return
             }
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-            p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: text, command: command)]
+            p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: text,
+                                                                           command: command, inputID: inputID)]
+            promptOverStdin = mode == "run"
         } else {
             p.executableURL = URL(fileURLWithPath: hermesPythonPath)
             var args = [gatewayBridgeScriptPath, mode]
@@ -4519,6 +4574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return
                 }
                 nativeBridgeTempFile = tmp
+                if let inputID, !inputID.isEmpty {
+                    args += ["--input-id", inputID]
+                }
                 args += ["--input-file", tmp.path]
             } else {
                 args += ["--command", command ?? ""]
@@ -4647,6 +4705,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         do {
             try p.run()
+            if promptOverStdin, let h = nativeBridgeInput {
+                let b64 = Data((text ?? "").utf8).base64EncodedString()
+                if let line = ("{\"cmd\":\"prompt\",\"prompt_b64\":\"" + b64 + "\"}\n").data(using: .utf8) {
+                    try? h.write(contentsOf: line)
+                }
+            }
         } catch {
             nativeBridgeProcess = nil
             nativeBridgeInput = nil

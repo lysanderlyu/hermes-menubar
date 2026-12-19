@@ -228,7 +228,53 @@ async def _stream_gateway_events(client, sid, terminal_seen):
         terminal_seen.set()
 
 
-async def _drive_turn(client, sid, text):
+def _usage_from(raw, result=None):
+    usage = raw if isinstance(raw, dict) else {}
+    result = result if isinstance(result, dict) else {}
+    input_tokens = next((usage.get(k) for k in ("prompt", "input", "input_tokens") if usage.get(k) is not None), 0)
+    out_tokens = next((usage.get(k) for k in ("completion", "output", "output_tokens") if usage.get(k) is not None), 0)
+    context_used = usage.get("context_used") or result.get("last_prompt_tokens") or 0
+    context_max = usage.get("context_max") or result.get("context_length") or 0
+    percent = usage.get("context_percent")
+    if percent is None and context_max:
+        percent = int(round(context_used * 100 / context_max))
+    return {
+        "input_tokens": int(input_tokens or 0),
+        "output_tokens": int(out_tokens or 0),
+        "total_tokens": int(usage.get("total") or usage.get("total_tokens") or 0),
+        "context_used": int(context_used or 0),
+        "context_max": int(context_max or 0),
+        "context_percent": int(percent or 0),
+    }
+
+
+async def _emit_terminal_receipt(client, sid, receipt):
+    """A retried input_id hit an admission that already settled: replay its outcome instead
+    of re-running the turn (no duplicate execution)."""
+    admission_id = receipt.get("admission_id")
+    detail = {}
+    if admission_id:
+        try:
+            detail = await client.rpc("prompt.receipt", session_id=sid,
+                                      admission_id=admission_id, include_result=True)
+        except Exception:
+            detail = {}
+    result = detail.get("result") if isinstance(detail.get("result"), dict) else {}
+    outcome = detail.get("outcome") or receipt.get("outcome")
+    output = result.get("final_response")
+    if output is None:
+        output = result.get("output") or result.get("text") or ""
+    if outcome in ("interrupted", "cancelled", "canceled", "stopped") or result.get("interrupted"):
+        emit({"event": "run.cancelled"})
+    elif outcome == "failed" or result.get("failed") or result.get("error"):
+        emit({"event": "run.failed", "error": "turn already ended: %s" % (result.get("error") or outcome or "failed")})
+    elif outcome == "completed" or output:
+        emit({"event": "run.completed", "output": output, "usage": _usage_from(detail.get("usage"), result)})
+    else:
+        emit({"event": "run.failed", "error": "previous turn ended (%s)" % (outcome or "unknown")})
+
+
+async def _drive_turn(client, sid, text, input_id=None):
     """Submit one turn on *sid* and stream its gateway events until it is terminal."""
     from hermes_cli.gateway_client import GatewayRPCError
     terminal = asyncio.Event()
@@ -237,7 +283,13 @@ async def _drive_turn(client, sid, text):
     reader = asyncio.create_task(_stdin_commands(client, sid, state))
     waiter = None
     try:
-        await client.rpc("prompt.submit", session_id=sid, input_id=uuid.uuid4().hex, text=text)
+        # ``input_id`` is the admission identity: a retry passes the same id and the gateway
+        # replays the existing admission instead of running the turn a second time.
+        receipt = await client.rpc("prompt.submit", session_id=sid,
+                                   input_id=input_id or uuid.uuid4().hex, text=text)
+        if isinstance(receipt, dict) and receipt.get("status") == "terminal":
+            await _emit_terminal_receipt(client, sid, receipt)
+            return
         waiter = asyncio.create_task(terminal.wait())
         done, _pending = await asyncio.wait({waiter, consumer}, return_when=asyncio.FIRST_COMPLETED)
         if waiter not in done and not terminal.is_set():
@@ -260,7 +312,18 @@ async def _drive_turn(client, sid, text):
 
 async def run_turn(args):
     from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
-    if getattr(args, "prompt_b64", ""):
+    if getattr(args, "prompt_stdin", False):
+        # One JSON line on stdin (written by HermesBar right after spawn): keeps long prompts
+        # off argv (ARG_MAX / ps exposure). The rest of stdin stays the command channel.
+        import base64
+        raw = sys.stdin.readline()
+        try:
+            payload = json.loads(raw) if raw else {}
+            text = base64.b64decode(payload.get("prompt_b64") or "").decode("utf-8")
+        except Exception as exc:
+            emit({"event": "run.failed", "error": "bad prompt on stdin: %s" % exc})
+            return
+    elif getattr(args, "prompt_b64", ""):
         import base64
         text = base64.b64decode(args.prompt_b64).decode("utf-8")
     else:
@@ -279,7 +342,7 @@ async def run_turn(args):
         except GatewayRPCError as exc:
             emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
             return
-        await _drive_turn(client, sid, text)
+        await _drive_turn(client, sid, text, (getattr(args, "input_id", "") or "").strip())
 
 
 def _parse_compress_args(rest):
@@ -473,6 +536,8 @@ def main():
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
     parser.add_argument("--prompt-b64", default="")
+    parser.add_argument("--input-id", default="")
+    parser.add_argument("--prompt-stdin", action="store_true")
     args = parser.parse_args()
     if args.mode == "run":
         asyncio.run(run_turn(args))
