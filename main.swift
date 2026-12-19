@@ -852,6 +852,9 @@ final class SessionStore {
     var stdoutBuffer = ""
     var stderrText = ""
     var draft = ""
+    var inputHistory: [String] = []
+    var inputHistoryIndex: Int?
+    var inputHistoryDraft = ""
     var pendingAttachments: [URL] = []
     var customTitle: String?
     var remoteHost: String?
@@ -3807,6 +3810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         captureCurrentScrollPosition()
         currentIndex = index
         session.unreadDone = false
+        session.inputHistoryIndex = nil
         hideSuggestions()
         inputField.stringValue = session.draft
         updateInputHeight()
@@ -4044,6 +4048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func sendMessage() {
         let text = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && attachments.isEmpty { return }
+        recordInputHistory(text)
 
         if attachments.isEmpty, !pendingApprovals.isEmpty, let number = Int(text), number >= 1 {
             let choices = approvalChoices(for: pendingApprovals[0])
@@ -8728,10 +8733,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if suggestionsVisible {
             // handled above
         } else if commandSelector == #selector(NSResponder.moveUp(_:)) {
-            scrollTranscript(by: -fontSize * 2)
+            recallInputHistory(step: -1)
             return true
         } else if commandSelector == #selector(NSResponder.moveDown(_:)) {
-            scrollTranscript(by: fontSize * 2)
+            recallInputHistory(step: 1)
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
@@ -8744,6 +8749,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return true
         }
         return false
+    }
+
+    /// Sent-input history for the current tab. Up/Down in the composer walk it when slash
+    /// suggestions are closed; the unfinished draft is stashed and restored when stepping back
+    /// past the newest entry. Transcript scrolling stays on Ctrl+J/K and Ctrl+U/D.
+    private func recordInputHistory(_ text: String) {
+        guard !text.isEmpty else { return }
+        if session.inputHistory.last != text {
+            session.inputHistory.append(text)
+            if session.inputHistory.count > 200 {
+                session.inputHistory.removeFirst(session.inputHistory.count - 200)
+            }
+        }
+        session.inputHistoryIndex = nil
+        session.inputHistoryDraft = ""
+    }
+
+    private func recallInputHistory(step: Int) {
+        let history = session.inputHistory
+        guard !history.isEmpty else { return }
+        if let current = session.inputHistoryIndex {
+            let next = current + step
+            if next < 0 { return }
+            if next >= history.count {
+                session.inputHistoryIndex = nil
+                showRecalledInput(session.inputHistoryDraft)
+                return
+            }
+            session.inputHistoryIndex = next
+        } else {
+            guard step < 0 else { return }
+            session.inputHistoryDraft = inputField.stringValue
+            session.inputHistoryIndex = history.count - 1
+        }
+        showRecalledInput(history[session.inputHistoryIndex ?? history.count - 1])
+    }
+
+    private func showRecalledInput(_ text: String) {
+        inputField.stringValue = text
+        session.draft = text
+        hideSuggestions()
+        updateInputHeight()
+        if let editor = inputField.currentEditor(), !isComposingInline {
+            editor.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        }
+        scheduleStateSave()
     }
 
     private func scrollTranscript(by delta: CGFloat) {
