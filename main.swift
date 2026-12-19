@@ -3475,6 +3475,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return String(format: "%08llx", hash & 0xffffffff)
     }
 
+    /// Where a file path printed in the transcript lives for the current tab. In a remote tab
+    /// only paths under the local media library are local copies: `media/remote/<host>/`
+    /// (fetched for in-app preview) and the category folders (archived outgoing attachments).
+    /// Everything else belongs to the SSH host, regardless of whether a same-named file exists
+    /// on this Mac. Local tabs stay plain local.
+    private enum FileLinkOrigin { case localFile, remoteHost(String) }
+
+    private func fileLinkOrigin(_ path: String) -> FileLinkOrigin {
+        guard let host = session.remoteHost, !host.isEmpty else { return .localFile }
+        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+        let library = mediaDirectoryURL.standardizedFileURL.path + "/"
+        if std.hasPrefix(library) { return .localFile }
+        return .remoteHost(host)
+    }
+
     private func remoteMediaCacheURL(host: String, path: String) -> URL {
         let name = URL(fileURLWithPath: path).lastPathComponent
         return remoteMediaDirectory(host: host).appendingPathComponent(shortPathHash(path) + "-" + name)
@@ -3510,15 +3525,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             // Relative paths without a shell-expandable root are not remote file paths.
             return FileManager.default.fileExists(atPath: local) ? (local, false) : nil
         }
-        if FileManager.default.fileExists(atPath: local) { return (local, false) }
-        guard let host = session.remoteHost, !host.isEmpty else { return nil }
-        let cached = remoteMediaCacheURL(host: host, path: local)
-        if FileManager.default.fileExists(atPath: cached.path) { return (cached.path, true) }
-        // Keep ~/ as-is so the remote shell expands it against the host's own $HOME.
-        var remoteSpec = trimmed
-        if remoteSpec.hasPrefix("file://"), let url = URL(string: remoteSpec) { remoteSpec = url.path }
-        fetchRemoteMedia(host: host, remotePath: remoteSpec, to: cached)
-        return nil
+        if case .remoteHost(let host) = fileLinkOrigin(local) {
+            let cached = remoteMediaCacheURL(host: host, path: local)
+            if FileManager.default.fileExists(atPath: cached.path) { return (cached.path, true) }
+            // Keep ~/ as-is so the remote shell expands it against the host's own $HOME.
+            var remoteSpec = trimmed
+            if remoteSpec.hasPrefix("file://"), let url = URL(string: remoteSpec) { remoteSpec = url.path }
+            fetchRemoteMedia(host: host, remotePath: remoteSpec, to: cached)
+            return nil
+        }
+        return FileManager.default.fileExists(atPath: local) ? (local, false) : nil
     }
 
     private func fetchRemoteMedia(host: String, remotePath: String, to cacheURL: URL) {
@@ -8266,7 +8282,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let re = cachedSyntaxRegex(pattern) else { return }
         let knownRoots = ["/Users/", "/Volumes/", "/tmp/", "/private/", "/Applications/", "/opt/", "/usr/", "/var/", "/etc/", "/Library/", "/dev/"]
         let trailing = CharacterSet(charactersIn: ".,;:!?)]}，。；：！？、）》」』")
-        var matches: [(range: NSRange, url: URL)] = []
+        let remoteTabHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
+        var matches: [(range: NSRange, url: URL, tooltip: String)] = []
         re.enumerateMatches(in: text as String, range: full) { match, _, _ in
             guard let match = match else { return }
             var r = match.range
@@ -8281,16 +8298,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard let u = URL(string: path), u.isFileURL else { return }
                 path = u.path
             } else if path.hasPrefix("~") {
-                path = (path as NSString).expandingTildeInPath
+                if let host = remoteTabHost, let home = remoteHomeCache[host], home.hasPrefix("/") {
+                    path = home + String(path.dropFirst())
+                } else {
+                    path = (path as NSString).expandingTildeInPath
+                }
             }
             guard path.hasPrefix("/") else { return }
             let looksKnown = raw.hasPrefix("~/") || knownRoots.contains(where: { raw.hasPrefix($0) })
-            let exists = FileManager.default.fileExists(atPath: path)
-            guard looksKnown || exists else { return }
+            if remoteTabHost == nil {
+                let exists = FileManager.default.fileExists(atPath: path)
+                guard looksKnown || exists else { return }
+            } else {
+                guard looksKnown else { return }
+            }
             if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
             if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
                !ps.textBlocks.isEmpty { return }
-            matches.append((r, URL(fileURLWithPath: path)))
+            let tooltip = remoteTabHost.map { "Remote [\($0)]: \(raw)" } ?? path
+            matches.append((r, URL(fileURLWithPath: path), tooltip))
         }
         guard !matches.isEmpty else { return }
         let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 0.5), weight: .regular)
@@ -8302,7 +8328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 .font: mono,
                 .foregroundColor: NSColor.systemTeal,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .toolTip: item.url.path
+                .toolTip: item.tooltip
             ]
             if attr.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil,
                attr.attribute(hermesInlineCodeAttribute, at: r.location, effectiveRange: nil) == nil {
@@ -8319,7 +8345,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let full = NSRange(location: 0, length: attr.length)
         guard full.length > 0 else { return }
         let rawVault = UserDefaults.standard.string(forKey: "HermesBarVaultDirectory") ?? "~/Notes"
-        let vault = (rawVault as NSString).expandingTildeInPath
+        let remoteTabHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
+        let vault: String
+        if let host = remoteTabHost {
+            let home = remoteHomeCache[host] ?? NSHomeDirectory()
+            vault = rawVault.hasPrefix("~/") ? home + String(rawVault.dropFirst(1)) : rawVault
+        } else {
+            vault = (rawVault as NSString).expandingTildeInPath
+        }
         let pattern = #"(?<![A-Za-z0-9_:/\.-])(?:[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+/)+[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+\.(?:md|markdown|txt)"#
         guard let re = cachedSyntaxRegex(pattern) else { return }
         var matches: [(range: NSRange, abs: String)] = []
@@ -8328,7 +8361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let r = match.range
             let rel = (attr.string as NSString).substring(with: r)
             let abs = (vault as NSString).appendingPathComponent(rel)
-            guard FileManager.default.fileExists(atPath: abs) else { return }
+            guard remoteTabHost != nil || FileManager.default.fileExists(atPath: abs) else { return }
             if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
             if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
                !ps.textBlocks.isEmpty { return }
@@ -8596,11 +8629,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if url.isFileURL {
             let path = url.path
-            if let host = session.remoteHost, !host.isEmpty,
-               !FileManager.default.fileExists(atPath: path) {
-                // Paths that do not exist locally live on the SSH host: text/dir links
-                // open nvim there. Cached remote copies (media/remote/<host>/) exist
-                // locally and fall through to the in-app preview below.
+            if case .remoteHost(let host) = fileLinkOrigin(path) {
+                // Remote tab paths belong to the SSH host: text/dir links open nvim there.
+                // Cached remote copies (media/remote/<host>/) and local archive attachments
+                // are inside the media library and fall through to the in-app preview below.
                 if textLikePath(path) {
                     openInTerminalWithNvim(path, host: host)
                     return true
