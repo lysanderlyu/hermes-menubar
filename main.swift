@@ -3126,8 +3126,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if alert.runModal() == .alertFirstButtonReturn {
             let host = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !host.isEmpty else { return }
-            rememberRemoteHost(host)
-            newSession(remoteHost: host)
+            if !suppressUI, panel.isVisible { statusLabel.stringValue = "Testing \(host)…" }
+            testRemoteHost(host) { [weak self] ok, detail in
+                guard let self else { return }
+                if ok {
+                    self.rememberRemoteHost(host)
+                    self.newSession(remoteHost: host)
+                } else {
+                    let fail = NSAlert()
+                    fail.messageText = "Cannot add \(host)"
+                    fail.informativeText = detail
+                    fail.alertStyle = .warning
+                    fail.addButton(withTitle: "OK")
+                    NSApp.activate(ignoringOtherApps: true)
+                    _ = fail.runModal()
+                }
+            }
+        }
+    }
+
+    /// Verify ssh reaches the host and that its Hermes has the gateway WS RPC module before
+    /// the host is stored in the persisted list.
+    private func testRemoteHost(_ host: String, completion: @escaping (Bool, String) -> Void) {
+        let opts = sshOptions
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            let probe = "PYTHONPATH=\"$HOME/.hermes/hermes-agent\" \"$HOME/.hermes/hermes-agent/venv/bin/python\" -c \"import hermes_cli.gateway_client; print('HERMES_OK')\" 2>&1 || true"
+            p.arguments = opts + [host, probe]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            p.standardInput = FileHandle.nullDevice
+            do { try p.run() } catch {
+                DispatchQueue.main.async { completion(false, "Cannot run ssh: \(error.localizedDescription)") }
+                return
+            }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                if text.contains("HERMES_OK") {
+                    completion(true, "")
+                } else if p.terminationStatus == 255 || text.isEmpty {
+                    completion(false, "ssh failed: " + (text.isEmpty ? "exit \(p.terminationStatus)" : String(text.suffix(400))))
+                } else {
+                    completion(false, "ssh works, but the remote Hermes lacks hermes_cli.gateway_client (update Hermes on that host):\n" + String(text.suffix(400)))
+                }
+            }
         }
     }
 
