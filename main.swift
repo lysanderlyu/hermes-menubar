@@ -8549,9 +8549,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let targetDir = isDir.boolValue ? path : (path as NSString).deletingLastPathComponent
         // Remote tab: the path lives on the SSH host — run nvim there via `ssh -t`.
         let remoteHost = (host?.isEmpty == false) ? host! : nil
-        let remoteCmd: String? = remoteHost.map { h in
+        let remoteCmd: String? = remoteHost.map { _ in
             let dir = targetDir.isEmpty ? "/" : targetDir
-            return "cd " + shellQuoted(dir) + " && nvim " + shellQuoted(path)
+            // A non-interactive ssh shell does not source ~/.zprofile, so ~/bin is not on PATH
+            // and bare `nvim` died with command-not-found (kitty window flashed and closed).
+            return "export PATH=\"$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd "
+                + shellQuoted(dir) + " && exec nvim " + shellQuoted(path)
         }
         // Prefer kitty when installed: opening a window with `open -na kitty --args ...`
         // needs no Automation permission and launches `nvim <path>` directly.
