@@ -8311,11 +8311,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             guard path.hasPrefix("/") else { return }
             let looksKnown = raw.hasPrefix("~/") || knownRoots.contains(where: { raw.hasPrefix($0) })
-            if remoteTabHost == nil {
+            if remoteTabHost != nil {
+                // Remote tab: the file lives on the SSH host and cannot be statted here, so any
+                // multi-segment absolute/~/ path is clickable (a hardcoded root list would make
+                // every new remote root a code change). A lone "/x" in prose stays text.
+                guard looksKnown || raw.hasPrefix("file://") || path.split(separator: "/").count >= 2 else { return }
+            } else {
                 let exists = FileManager.default.fileExists(atPath: path)
                 guard looksKnown || exists else { return }
-            } else {
-                guard looksKnown else { return }
             }
             if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
             if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
@@ -8347,17 +8350,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// against the notes vault (`HermesBarVaultDirectory`, default `~/Notes`); when the file
     /// exists the visible text is replaced by the absolute path and made a clickable link.
     private func linkifyVaultPaths(in attr: NSMutableAttributedString, bodyFont: NSFont) {
+        // Relative note paths resolve against a local vault we can stat. In a remote tab the
+        // vault lives on the SSH host and is unknown here: fabricating <local home>/Notes/...
+        // produced phantom paths whose same-named local file then opened on click. Remote
+        // replies should print absolute paths instead (linkified by linkifyLocalPaths).
+        guard session.remoteHost?.isEmpty != false else { return }
         let full = NSRange(location: 0, length: attr.length)
         guard full.length > 0 else { return }
         let rawVault = UserDefaults.standard.string(forKey: "HermesBarVaultDirectory") ?? "~/Notes"
-        let remoteTabHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
-        let vault: String
-        if let host = remoteTabHost {
-            let home = remoteHomeCache[host] ?? NSHomeDirectory()
-            vault = rawVault.hasPrefix("~/") ? home + String(rawVault.dropFirst(1)) : rawVault
-        } else {
-            vault = (rawVault as NSString).expandingTildeInPath
-        }
+        let vault = (rawVault as NSString).expandingTildeInPath
         let pattern = #"(?<![A-Za-z0-9_:/\.-])(?:[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+/)+[^\s"'<>()\[\]{}`，。；：、|「」『』（）/]+\.(?:md|markdown|txt)"#
         guard let re = cachedSyntaxRegex(pattern) else { return }
         var matches: [(range: NSRange, abs: String)] = []
@@ -8366,7 +8367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let r = match.range
             let rel = (attr.string as NSString).substring(with: r)
             let abs = (vault as NSString).appendingPathComponent(rel)
-            guard remoteTabHost != nil || FileManager.default.fileExists(atPath: abs) else { return }
+            guard FileManager.default.fileExists(atPath: abs) else { return }
             if attr.attribute(.link, at: r.location, effectiveRange: nil) != nil { return }
             if let ps = attr.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle,
                !ps.textBlocks.isEmpty { return }
