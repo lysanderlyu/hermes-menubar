@@ -3643,12 +3643,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     /// Files pulled from a remote host's Hermes are cached under media/remote/<host>/ so they
     /// never mix with the local Hermes media archive (category folders in media/).
+    private func ensureWritableDirectory(_ dir: URL) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let probe = dir.appendingPathComponent(".write-probe-\(UUID().uuidString)")
+            try Data().write(to: probe, options: .atomic)
+            try? FileManager.default.removeItem(at: probe)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Base folder for fetched remote media. Uses <media library>/remote when it is writable;
+    /// otherwise falls back to the user caches dir so a missing/unmounted custom media volume
+    /// does not silently break remote image previews.
+    private var remoteMediaRootURL: URL {
+        let preferred = mediaDirectoryURL.appendingPathComponent("remote", isDirectory: true)
+        if ensureWritableDirectory(preferred) { return preferred }
+        let fallback = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("HermesBar/remote", isDirectory: true)
+        _ = ensureWritableDirectory(fallback)
+        return fallback
+    }
+
     private func remoteMediaDirectory(host: String) -> URL {
         let safe = host.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        let dir = mediaDirectoryURL
-            .appendingPathComponent("remote", isDirectory: true)
-            .appendingPathComponent(safe, isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = remoteMediaRootURL.appendingPathComponent(safe, isDirectory: true)
+        _ = ensureWritableDirectory(dir)
         return dir
     }
 
@@ -3670,6 +3692,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let std = URL(fileURLWithPath: path).standardizedFileURL.path
         let library = mediaDirectoryURL.standardizedFileURL.path + "/"
         if std.hasPrefix(library) { return .localFile }
+        let remoteCache = remoteMediaRootURL.standardizedFileURL.path + "/"
+        if std.hasPrefix(remoteCache) { return .localFile }
         return .remoteHost(host)
     }
 
@@ -3732,22 +3756,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             p.arguments = ["-T"] + opts + [host, cmd]
             p.standardInput = FileHandle.nullDevice
             let out = Pipe()
+            let errPipe = Pipe()
             p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
+            p.standardError = errPipe
             var ok = false
+            var bytes = 0
+            var errText = ""
+            var writeError = ""
             do {
                 try p.run()
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
+                if let e = try? errPipe.fileHandleForReading.readToEnd(), let s = String(data: e, encoding: .utf8) {
+                    errText = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                bytes = data.count
                 if p.terminationStatus == 0, !data.isEmpty {
                     let part = cacheURL.deletingLastPathComponent()
                         .appendingPathComponent(".\(cacheURL.lastPathComponent).part")
-                    try? data.write(to: part, options: .atomic)
-                    try? FileManager.default.removeItem(at: cacheURL)
-                    try? FileManager.default.moveItem(at: part, to: cacheURL)
-                    ok = FileManager.default.fileExists(atPath: cacheURL.path)
+                    do {
+                        try data.write(to: part, options: .atomic)
+                        try? FileManager.default.removeItem(at: cacheURL)
+                        try FileManager.default.moveItem(at: part, to: cacheURL)
+                        ok = FileManager.default.fileExists(atPath: cacheURL.path)
+                        if !ok { writeError = "moved file missing" }
+                    } catch {
+                        writeError = error.localizedDescription
+                    }
+                } else if p.terminationStatus != 0 {
+                    writeError = "exit \(p.terminationStatus)"
+                } else {
+                    writeError = "empty output"
                 }
-            } catch { ok = false }
+            } catch {
+                writeError = error.localizedDescription
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.remoteMediaLoading.remove(key)
@@ -3756,20 +3799,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let display = wanted?.title ?? String(cacheURL.lastPathComponent.split(separator: "-", maxSplits: 1).last ?? "")
                 if !ok {
                     self.remoteMediaFailed.insert(key)
-                    self.logBridgeError("remote fetch failed: \(host) \(remotePath)")
-                    if wanted != nil, !self.isRunning {
+                    self.logBridgeError("remote fetch failed: \(host) \(remotePath) bytes=\(bytes) reason=\(writeError) err=\(errText.suffix(200)) cache=\(cacheURL.path)")
+                    if !self.isRunning {
                         self.statusLabel.stringValue = "Cannot fetch \(display) from \(host) — click again to retry"
                     }
-                } else if let wanted {
-                    if wanted.action == "preview" {
-                        if let image = self.loadLocalImage(cacheURL.path) {
-                            self.showImagePreview(image: image, title: wanted.title)
-                            if !self.isRunning { self.statusLabel.stringValue = "Preview from remote [\(host)]: \(wanted.title)" }
-                        } else if !self.isRunning {
-                            self.statusLabel.stringValue = "Fetched \(wanted.title) but cannot decode it as an image"
+                } else {
+                    self.logBridgeError("remote fetch ok: \(host) \(remotePath) bytes=\(bytes) cache=\(cacheURL.path)")
+                    if let wanted {
+                        if wanted.action == "preview" {
+                            if let image = self.loadLocalImage(cacheURL.path) {
+                                self.showImagePreview(image: image, title: wanted.title)
+                                if !self.isRunning { self.statusLabel.stringValue = "Preview from remote [\(host)]: \(wanted.title)" }
+                            } else if !self.isRunning {
+                                self.statusLabel.stringValue = "Fetched \(wanted.title) but cannot decode it as an image"
+                            }
+                        } else if wanted.action == "open" {
+                            NSWorkspace.shared.open(cacheURL)
                         }
-                    } else if wanted.action == "open" {
-                        NSWorkspace.shared.open(cacheURL)
                     }
                 }
                 self.clearMessageRenderCache()
