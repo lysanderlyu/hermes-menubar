@@ -65,6 +65,7 @@ struct PersistedSession: Codable {
     let attachmentMap: [String: [String]]?
     let pendingAttachments: [String]?
     let customTitle: String?
+    let remoteHost: String?
     let activities: [String: [ActivityStep]]?
     let responseDurations: [String: Double]?
     let scrollOffset: Double?
@@ -751,6 +752,7 @@ final class SessionStore {
     var draft = ""
     var pendingAttachments: [URL] = []
     var customTitle: String?
+    var remoteHost: String?
     var pendingSeedContext: String?
     var unreadDone = false
     var activities: [Int: [ActivityStep]] = [:]
@@ -763,6 +765,10 @@ final class SessionStore {
     var messageRenderCache: [Int: MessageRenderCacheEntry] = [:]
     var messageRenderCacheWeights: [Int: Int] = [:]
     var lastImageRenderPlan: [Int: Int] = [:]
+
+    init(remoteHost: String? = nil) {
+        self.remoteHost = remoteHost
+    }
 
     func removeMessageTime(at idx: Int) {
         messageTimes.removeValue(forKey: idx)
@@ -1209,6 +1215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 item.pendingAttachments = (ps.pendingAttachments ?? []).map { URL(fileURLWithPath: $0) }
                 item.customTitle = ps.customTitle
+                item.remoteHost = ps.remoteHost
                 if let acts = ps.activities {
                     for (key, value) in acts {
                         if let idx = Int(key) { item.activities[idx] = value }
@@ -1282,7 +1289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func updateSessionHeader() {
         refreshCurrentTabTokens()
         guard !suppressUI, headerLabel != nil else { return }
-        headerLabel.stringValue = "Hermes"
+        headerLabel.stringValue = session.remoteHost.map { "Hermes · \($0)" } ?? "Hermes"
         updateSessionTabs()
     }
 
@@ -1627,6 +1634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     attachmentMap: map.isEmpty ? nil : map,
                                     pendingAttachments: item.pendingAttachments.isEmpty ? nil : item.pendingAttachments.map { $0.path },
                                     customTitle: item.customTitle,
+                                    remoteHost: item.remoteHost,
                                     activities: acts,
                                     responseDurations: durations,
                                     scrollOffset: item.scrollOffset.map { Double($0) },
@@ -1874,7 +1882,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tabStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        addTabButton = NSButton(title: "+", target: self, action: #selector(newSession))
+        addTabButton = NSButton(title: "+", target: self, action: #selector(showNewTabMenu(_:)))
         addTabButton.isBordered = false
         addTabButton.wantsLayer = true
         addTabButton.layer?.cornerRadius = 6
@@ -2122,6 +2130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
             }
+            if let self, self.tabChordStage > 0, self.panel.isKeyWindow,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               let key = event.charactersIgnoringModifiers?.lowercased() {
+                if self.handleTabChord(key) { return nil }
+            }
             // A floating preview window owns Esc / Cmd+W while it is visible.
             if let preview = self?.imagePreviewPanel, preview.isKeyWindow,
                event.keyCode == 53 ||
@@ -2244,7 +2257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
                 if key == "t" {
-                    self?.newSession()
+                    self?.beginTabChord()
                     return nil
                 }
                 if key == "r" {
@@ -2333,6 +2346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
+            menu.addItem(makeMenuItem("New Remote Tab…", #selector(addRemoteHostFromMenu)))
             menu.addItem(makeMenuItem("End Session (Keep History)…", #selector(closeCurrentSessionPrompt)))
             menu.addItem(NSMenuItem.separator())
             let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
@@ -2958,7 +2972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let topic = (session.customTitle ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n", with: " ")
-        if let sid = oldSID, !sid.isEmpty, loadGatewayConfig() {
+        if let sid = oldSID, !sid.isEmpty, session.remoteHost == nil, loadGatewayConfig() {
             gatewayRequest(path: "/api/sessions/\(sid)", method: "PATCH", body: ["end_reason": "closed"]) { _ in }
         }
         sessionID = nil
@@ -2985,7 +2999,187 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.makeFirstResponder(inputField)
     }
 
+    // MARK: - Remote (SSH) tabs
+
+    private var remoteHosts: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "HermesBarRemoteHosts") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "HermesBarRemoteHosts") }
+    }
+
+    private func rememberRemoteHost(_ host: String) {
+        var hosts = remoteHosts
+        if !hosts.contains(host) {
+            hosts.append(host)
+            remoteHosts = hosts
+        }
+        UserDefaults.standard.set(host, forKey: "HermesBarLastRemoteHost")
+    }
+
+    private var tabChordStage = 0   // 1 = after Cmd+T, 2 = after Cmd+T R
+    private var tabChordTimer: Timer?
+    private var provisionedRemoteHosts: Set<String> = []
+
+    private func beginTabChord() {
+        tabChordStage = 1
+        tabChordTimer?.invalidate()
+        tabChordTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
+            self?.tabChordStage = 0
+            self?.tabChordTimer = nil
+        }
+        if !suppressUI { statusLabel.stringValue = "New tab: L local · R remote" }
+    }
+
+    private func cancelTabChord() {
+        tabChordStage = 0
+        tabChordTimer?.invalidate()
+        tabChordTimer = nil
+    }
+
+    /// Returns true when the key was consumed by the Cmd+T chord.
+    private func handleTabChord(_ key: String) -> Bool {
+        switch tabChordStage {
+        case 1:
+            if key == "l" {
+                cancelTabChord()
+                newSession(remoteHost: nil)
+                return true
+            }
+            if key == "r" {
+                let hosts = remoteHosts
+                if hosts.isEmpty {
+                    cancelTabChord()
+                    statusLabel.stringValue = "No remote hosts — click + → Add Remote Host…"
+                } else {
+                    tabChordStage = 2
+                    let list = hosts.prefix(9).enumerated().map { "\($0.offset + 1) \($0.element)" }.joined(separator: "  ·  ")
+                    statusLabel.stringValue = "Remote host: " + list
+                }
+                return true
+            }
+        case 2:
+            if let n = Int(key), n >= 1, n <= min(9, remoteHosts.count) {
+                let host = remoteHosts[n - 1]
+                cancelTabChord()
+                newSession(remoteHost: host)
+                return true
+            }
+        default:
+            break
+        }
+        cancelTabChord()
+        return false
+    }
+
+    @objc private func showNewTabMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        let local = NSMenuItem(title: "New Local Tab   ⌘T L", action: #selector(newLocalTabFromMenu), keyEquivalent: "")
+        local.target = self
+        menu.addItem(local)
+        let hosts = remoteHosts
+        menu.addItem(.separator())
+        if hosts.isEmpty {
+            let none = NSMenuItem(title: "No remote hosts yet — add one below", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        } else {
+            for (i, host) in hosts.enumerated() {
+                let item = NSMenuItem(title: "Remote \(i + 1). \(host)   ⌘T R \(i + 1)", action: #selector(newRemoteTabFromMenu(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i
+                menu.addItem(item)
+            }
+        }
+        menu.addItem(.separator())
+        let add = NSMenuItem(title: "Add Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
+        add.target = self
+        menu.addItem(add)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 2), in: sender)
+    }
+
+    @objc private func newLocalTabFromMenu() { newSession(remoteHost: nil) }
+
+    @objc private func newRemoteTabFromMenu(_ sender: NSMenuItem) {
+        let hosts = remoteHosts
+        guard sender.tag >= 0, sender.tag < hosts.count else { return }
+        newSession(remoteHost: hosts[sender.tag])
+    }
+
+    @objc private func addRemoteHostFromMenu() {
+        let alert = NSAlert()
+        alert.messageText = "Add SSH Remote Host"
+        alert.informativeText = "Use your ~/.ssh/config alias or user@host. Key-based, non-interactive ssh must already work."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = "user@host or ssh alias"
+        field.stringValue = UserDefaults.standard.string(forKey: "HermesBarLastRemoteHost") ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let host = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty else { return }
+            rememberRemoteHost(host)
+            newSession(remoteHost: host)
+        }
+    }
+
+    private func shellQuoted(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private var sshOptions: [String] {
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15"]
+    }
+
+    /// Copy the bridge script to the remote host's ~/.hermes/hermesbar once per launch; the
+    /// remote python is the host's own Hermes venv, so the tab behaves like a local one.
+    private func ensureRemoteBridge(host: String) -> Bool {
+        if provisionedRemoteHosts.contains(host) { return true }
+        let local = gatewayBridgeScriptPath
+        guard FileManager.default.fileExists(atPath: local) else { return false }
+        func run(_ exe: String, _ args: [String]) -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run() } catch { return false }
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
+        guard run("/usr/bin/ssh", sshOptions + [host, "mkdir -p \"$HOME/.hermes/hermesbar\""]) else { return false }
+        guard run("/usr/bin/scp", ["-q"] + sshOptions + [local, "\(host):.hermes/hermesbar/hermes_gateway_bridge.py"]) else { return false }
+        provisionedRemoteHosts.insert(host)
+        return true
+    }
+
+    /// Command string for running the bridge through ssh on the remote host.
+    private func remoteBridgeCommand(mode: String, sid: String?, text: String?, command: String?) -> String {
+        var parts = [
+            "PYTHONPATH=\"$HOME/.hermes/hermes-agent\"",
+            "HERMES_HOME=\"$HOME/.hermes\"",
+            "\"$HOME/.hermes/hermes-agent/venv/bin/python\"",
+            "\"$HOME/.hermes/hermesbar/hermes_gateway_bridge.py\"",
+            mode,
+        ]
+        if let sid = sid, !sid.isEmpty {
+            parts += ["--session-id", shellQuoted(sid)]
+        }
+        if mode == "run" {
+            let b64 = Data((text ?? "").utf8).base64EncodedString()
+            parts += ["--prompt-b64", b64]
+        } else {
+            parts += ["--command", shellQuoted(command ?? "")]
+        }
+        return parts.joined(separator: " ")
+    }
+
     @objc private func newSession() {
+        newSession(remoteHost: nil)
+    }
+
+    private func newSession(remoteHost: String?) {
         if isRunning {
             // A running tab must not block creating a new one: the run keeps going in
             // the background. Append an empty tab and switch to it the normal way
@@ -2994,8 +3188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 statusLabel.stringValue = "Maximum 9 chats"
                 return
             }
-            sessions.append(SessionStore())
+            sessions.append(SessionStore(remoteHost: remoteHost))
             switchToSession(sessions.count - 1)
+            if let host = remoteHost, !suppressUI { statusLabel.stringValue = "New remote chat · \(host)" }
             return
         }
         syncActiveUIState()
@@ -3006,12 +3201,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             finishReveal()
             stopWatchdog()
-            sessions.append(SessionStore())
+            sessions.append(SessionStore(remoteHost: remoteHost))
             currentIndex = sessions.count - 1
             session.unreadDone = false
             clearMessageRenderCache()
         } else {
             sessionID = nil
+            session.remoteHost = remoteHost
             conversation.removeAll()
             messageAttachments.removeAll()
             messageTimes.removeAll()
@@ -3033,7 +3229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         hideSuggestions()
         spinner.stopAnimation(nil)
         spinner.isHidden = true
-        statusLabel.stringValue = "New chat"
+        statusLabel.stringValue = remoteHost.map { "New remote chat · \($0)" } ?? "New chat"
         updateSessionHeader()
         renderTranscript()
         updateUnreadBadge()
@@ -3775,26 +3971,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         nativeBridgeTempFile = nil
         let targetSession = session
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: hermesPythonPath)
-        var args = [gatewayBridgeScriptPath, mode]
-        if let sid = sid, !sid.isEmpty {
-            args += ["--session-id", sid]
-        }
-        if mode == "run" {
-            let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("hermesbar-native-\(UUID().uuidString).txt")
-            do {
-                try (text ?? "").write(to: tmp, atomically: true, encoding: .utf8)
-            } catch {
-                failGatewayRun("Cannot write request: \(error.localizedDescription)")
+        if let host = targetSession.remoteHost, !host.isEmpty {
+            guard ensureRemoteBridge(host: host) else {
+                failGatewayRun("Cannot reach \(host) via ssh (or copy the bridge script there)")
                 return
             }
-            nativeBridgeTempFile = tmp
-            args += ["--input-file", tmp.path]
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: text, command: command)]
         } else {
-            args += ["--command", command ?? ""]
+            p.executableURL = URL(fileURLWithPath: hermesPythonPath)
+            var args = [gatewayBridgeScriptPath, mode]
+            if let sid = sid, !sid.isEmpty {
+                args += ["--session-id", sid]
+            }
+            if mode == "run" {
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("hermesbar-native-\(UUID().uuidString).txt")
+                do {
+                    try (text ?? "").write(to: tmp, atomically: true, encoding: .utf8)
+                } catch {
+                    failGatewayRun("Cannot write request: \(error.localizedDescription)")
+                    return
+                }
+                nativeBridgeTempFile = tmp
+                args += ["--input-file", tmp.path]
+            } else {
+                args += ["--command", command ?? ""]
+            }
+            p.arguments = args
         }
-        p.arguments = args
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let hermesRoot = "\(home)/.hermes/hermes-agent"
@@ -5384,6 +5589,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             winLabel.stringValue = "· Win —"
             return
         }
+        if session.remoteHost != nil {
+            tokLabel.stringValue = "Tok —"
+            costLabel.stringValue = ""
+            if let total = promptTotalsBySession[sid] {
+                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(total)
+            } else {
+                ctxLabel.stringValue = "· Ctx —"
+            }
+            if let used = contextTokensBySession[sid], let maxTok = contextMaxBySession[sid], maxTok > 0 {
+                let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
+                winLabel.stringValue = "· Win " + String(pct) + "%"
+            } else {
+                winLabel.stringValue = "· Win —"
+            }
+            return
+        }
         if let cached = tokenStatsCache[sid] {
             applyTokenLabel(sid: sid, stats: cached)
         }
@@ -5507,6 +5728,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showTokenBreakdown() {
+        if let host = session.remoteHost, !host.isEmpty {
+            showTextPopover(anchor: tokLabel, text: "Remote tab · \(host)\nTok/Cost stats live in the remote host's state.db.")
+            return
+        }
         let sid = session.sessionID ?? ""
         let title = session.customTitle ?? ""
         let dbPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
@@ -5569,6 +5794,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showCtxBreakdown() {
+        if let host = session.remoteHost, !host.isEmpty {
+            showTextPopover(anchor: ctxLabel, text: "Remote tab · \(host)\nCtx breakdown lives in the remote host's state.db.")
+            return
+        }
         let sid = session.sessionID ?? ""
         let title = session.customTitle ?? ""
         let dbPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
@@ -5645,8 +5874,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         showTextPopover(anchor: anchorView, text: "Loading context breakdown…")
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: hermesPythonPath)
-        p.arguments = [gatewayBridgeScriptPath, "context", "--session-id", sid]
+        if let host = session.remoteHost, !host.isEmpty {
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: "context", sid: sid, text: nil, command: nil)]
+        } else {
+            p.executableURL = URL(fileURLWithPath: hermesPythonPath)
+            p.arguments = [gatewayBridgeScriptPath, "context", "--session-id", sid]
+        }
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"

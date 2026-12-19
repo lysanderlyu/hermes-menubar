@@ -260,8 +260,12 @@ async def _drive_turn(client, sid, text):
 
 async def run_turn(args):
     from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
-    with open(args.input_file, "r", encoding="utf-8") as fh:
-        text = fh.read()
+    if getattr(args, "prompt_b64", ""):
+        import base64
+        text = base64.b64decode(args.prompt_b64).decode("utf-8")
+    else:
+        with open(args.input_file, "r", encoding="utf-8") as fh:
+            text = fh.read()
     async with connect_gateway() as client:
         sid = args.session_id or ""
         try:
@@ -468,6 +472,7 @@ def main():
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
+    parser.add_argument("--prompt-b64", default="")
     args = parser.parse_args()
     if args.mode == "run":
         asyncio.run(run_turn(args))
