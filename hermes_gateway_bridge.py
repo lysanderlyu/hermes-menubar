@@ -56,6 +56,83 @@ def _summary_lines(result):
     return "\n".join(lines)
 
 
+def _emit_cursor(epoch, sequence):
+    if isinstance(epoch, str) and epoch and isinstance(sequence, int) and sequence >= 0:
+        emit({"event": "replay.cursor", "replay_epoch": epoch, "last_sequence": sequence})
+
+
+def _translate_event(ev_type, payload, sid):
+    """Map one gateway event frame to bridge events; second value is True on a terminal frame."""
+    out = []
+    terminal = False
+    if ev_type == "message.delta":
+        text = payload.get("text") or payload.get("delta") or ""
+        if text:
+            out.append({"event": "message.delta", "delta": text})
+    elif ev_type == "thinking.delta":
+        text = payload.get("text") or payload.get("delta") or ""
+        if text:
+            out.append({"event": "reasoning.delta", "text": text})
+    elif ev_type == "tool.start":
+        out.append({
+            "event": "tool.started",
+            "tool": payload.get("name") or "tool",
+            "preview": payload.get("args_text") or payload.get("context") or "",
+            "tool_call_id": payload.get("tool_id") or payload.get("id"),
+        })
+    elif ev_type == "tool.complete":
+        out.append({
+            "event": "tool.completed",
+            "tool": payload.get("name") or "tool",
+            "preview": payload.get("result_text") or payload.get("summary") or "",
+            "tool_call_id": payload.get("tool_id") or payload.get("id"),
+            "duration": payload.get("duration_s"),
+            "error": bool(payload.get("is_error") or payload.get("error")) or payload.get("success") is False,
+        })
+    elif ev_type == "approval.request":
+        out.append({
+            "event": "approval.request",
+            "run_id": sid,
+            "request_id": payload.get("prompt_id"),
+            "prompt_id": payload.get("prompt_id"),
+            "execution_generation": payload.get("execution_generation"),
+            "choices": _choices(payload.get("choices")),
+            "command": payload.get("command") or "",
+            "description": payload.get("description") or "",
+        })
+    elif ev_type == "clarify.request":
+        out.append({
+            "event": "clarify.request",
+            "run_id": sid,
+            "request_id": payload.get("prompt_id"),
+            "prompt_id": payload.get("prompt_id"),
+            "execution_generation": payload.get("execution_generation"),
+            "question": payload.get("question") or "",
+            "choices": _clarify_choices(payload.get("choices")),
+            "multi_select": bool(payload.get("multi_select")),
+        })
+    elif ev_type == "clarify.settled":
+        out.append({"event": "clarify.settled", "prompt_id": payload.get("prompt_id")})
+    elif ev_type == "message.complete":
+        text = payload.get("text")
+        if not isinstance(text, str):
+            text = payload.get("content") if isinstance(payload.get("content"), str) else ""
+        outcome = payload.get("outcome") or payload.get("status") or "completed"
+        if outcome in ("interrupted", "cancelled", "canceled", "stopped"):
+            out.append({"event": "run.cancelled"})
+        elif outcome in ("failed", "error"):
+            err = payload.get("error") or "run failed"
+            out.append({"event": "run.failed", "error": str(err)})
+        else:
+            out.append({
+                "event": "run.completed",
+                "output": text,
+                "usage": _usage_from(payload.get("usage") if isinstance(payload.get("usage"), dict) else {}),
+            })
+        terminal = True
+    return out, terminal
+
+
 async def _emit_gateway_events(client, sid, terminal_seen):
     while True:
         try:
@@ -74,86 +151,13 @@ async def _emit_gateway_events(client, sid, terminal_seen):
         ev_sid = params.get("session_id") or sid
         if ev_sid != sid and ev_type not in ("sessions.changed", "platforms.changed"):
             continue
-        if ev_type == "message.delta":
-            text = payload.get("text") or payload.get("delta") or ""
-            if text:
-                emit({"event": "message.delta", "delta": text})
-        elif ev_type == "thinking.delta":
-            text = payload.get("text") or payload.get("delta") or ""
-            if text:
-                emit({"event": "reasoning.delta", "text": text})
-        elif ev_type == "tool.start":
-            emit({
-                "event": "tool.started",
-                "tool": payload.get("name") or "tool",
-                "preview": payload.get("args_text") or payload.get("context") or "",
-                "tool_call_id": payload.get("tool_id") or payload.get("id"),
-            })
-        elif ev_type == "tool.complete":
-            emit({
-                "event": "tool.completed",
-                "tool": payload.get("name") or "tool",
-                "preview": payload.get("result_text") or payload.get("summary") or "",
-                "tool_call_id": payload.get("tool_id") or payload.get("id"),
-                "duration": payload.get("duration_s"),
-                "error": bool(payload.get("is_error") or payload.get("error")) or payload.get("success") is False,
-            })
-        elif ev_type == "approval.request":
-            emit({
-                "event": "approval.request",
-                "run_id": sid,
-                "request_id": payload.get("prompt_id"),
-                "prompt_id": payload.get("prompt_id"),
-                "execution_generation": payload.get("execution_generation"),
-                "choices": _choices(payload.get("choices")),
-                "command": payload.get("command") or "",
-                "description": payload.get("description") or "",
-            })
-        elif ev_type == "clarify.request":
-            emit({
-                "event": "clarify.request",
-                "run_id": sid,
-                "request_id": payload.get("prompt_id"),
-                "prompt_id": payload.get("prompt_id"),
-                "execution_generation": payload.get("execution_generation"),
-                "question": payload.get("question") or "",
-                "choices": _clarify_choices(payload.get("choices")),
-                "multi_select": bool(payload.get("multi_select")),
-            })
-        elif ev_type == "clarify.settled":
-            emit({"event": "clarify.settled", "prompt_id": payload.get("prompt_id")})
-        elif ev_type == "message.complete":
-            text = payload.get("text")
-            if not isinstance(text, str):
-                text = payload.get("content") if isinstance(payload.get("content"), str) else ""
-            outcome = payload.get("outcome") or payload.get("status") or "completed"
-            if outcome in ("interrupted", "cancelled", "canceled", "stopped"):
-                emit({"event": "run.cancelled"})
-            elif outcome in ("failed", "error"):
-                err = payload.get("error") or "run failed"
-                emit({"event": "run.failed", "error": str(err)})
-            else:
-                usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-                input_tokens = usage.get("prompt")
-                if input_tokens is None:
-                    input_tokens = usage.get("input")
-                out_tokens = usage.get("completion")
-                if out_tokens is None:
-                    out_tokens = usage.get("output")
-                emit({
-                    "event": "run.completed",
-                    "output": text,
-                    "usage": {
-                        "input_tokens": int(input_tokens or 0),
-                        "output_tokens": int(out_tokens or 0),
-                        "total_tokens": int(usage.get("total") or 0),
-                        # Current context occupancy (last prompt tokens), distinct from the
-                        # session-cumulative prompt total that climbs into the millions.
-                        "context_used": int(usage.get("context_used") or 0),
-                        "context_max": int(usage.get("context_max") or 0),
-                        "context_percent": int(usage.get("context_percent") or 0),
-                    },
-                })
+        events, terminal = _translate_event(ev_type, payload, sid)
+        for event in events:
+            emit(event)
+        seq = params.get("seq")
+        if isinstance(seq, int):
+            _emit_cursor(params.get("replay_epoch"), seq)
+        if terminal:
             terminal_seen.set()
             return
 
@@ -248,6 +252,42 @@ def _usage_from(raw, result=None):
     }
 
 
+def _is_not_found(exc):
+    text = str(exc).strip().lower()
+    if text in ("not_found", "session_not_found", "session_missing") or "not_found" in text or "not found" in text:
+        return True
+    data = getattr(exc, "data", None)
+    if isinstance(data, dict):
+        reason = str(data.get("reason") or data.get("error") or "").lower()
+        if reason in ("not_found", "session_not_found", "session_missing"):
+            return True
+        detail = str(data.get("detail") or "").lower()
+        if "not found" in detail or "not_found" in detail:
+            return True
+    return getattr(exc, "code", None) in (4007, 4004, 404)
+
+
+async def _resume_or_create(client, sid):
+    """Resume *sid*; if the remote store no longer has it, create a fresh session and
+    announce it so the client replaces the dead id instead of failing every send."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    if not sid:
+        created = await client.rpc("session.create", source="tui", request_id=uuid.uuid4().hex)
+        new_sid = created.get("stored_session_id") or created.get("session_id")
+        emit({"event": "session.created", "session_id": new_sid})
+        return new_sid, None
+    try:
+        snap = await client.rpc("session.resume", session_id=sid)
+        return sid, snap if isinstance(snap, dict) else {}
+    except GatewayRPCError as exc:
+        if not _is_not_found(exc):
+            raise
+        created = await client.rpc("session.create", source="tui", request_id=uuid.uuid4().hex)
+        new_sid = created.get("stored_session_id") or created.get("session_id")
+        emit({"event": "session.recreated", "session_id": new_sid, "missing": sid})
+        return new_sid, None
+
+
 async def _emit_terminal_receipt(client, sid, receipt):
     """A retried input_id hit an admission that already settled: replay its outcome instead
     of re-running the turn (no duplicate execution)."""
@@ -274,8 +314,15 @@ async def _emit_terminal_receipt(client, sid, receipt):
         emit({"event": "run.failed", "error": "previous turn ended (%s)" % (outcome or "unknown")})
 
 
-async def _drive_turn(client, sid, text, input_id=None):
-    """Submit one turn on *sid* and stream its gateway events until it is terminal."""
+async def _drive_turn(client, sid, text, input_id=None, *, reattach=False,
+                      replay_epoch=None, last_sequence=None):
+    """Submit one turn on *sid* and stream its gateway events until it is terminal.
+
+    With ``reattach`` the bridge first asks the gateway for frames after the saved cursor
+    (``session.events.since``) and replays them: a retry after an ssh drop reattaches to the
+    still-running or already-finished turn instead of re-submitting work. If the replay ring
+    was evicted, the stable ``input_id`` still makes ``prompt.submit`` idempotent.
+    """
     from hermes_cli.gateway_client import GatewayRPCError
     terminal = asyncio.Event()
     state = {}
@@ -283,10 +330,40 @@ async def _drive_turn(client, sid, text, input_id=None):
     reader = asyncio.create_task(_stdin_commands(client, sid, state))
     waiter = None
     try:
+        if reattach and replay_epoch and isinstance(last_sequence, int) and last_sequence >= 0:
+            try:
+                replay = await client.rpc("session.events.since", session_id=sid,
+                                          replay_epoch=replay_epoch, last_sequence=last_sequence)
+            except GatewayRPCError:
+                replay = None
+            if isinstance(replay, dict) and not replay.get("snapshot_required"):
+                replay_terminal = False
+                for frame in replay.get("events") or []:
+                    if not isinstance(frame, dict):
+                        continue
+                    events, is_terminal = _translate_event(
+                        frame.get("type"), frame.get("payload") if isinstance(frame.get("payload"), dict) else {}, sid)
+                    for event in events:
+                        emit(event)
+                    seq = frame.get("seq")
+                    if isinstance(seq, int):
+                        _emit_cursor(frame.get("replay_epoch") or replay.get("replay_epoch"), seq)
+                    if is_terminal:
+                        replay_terminal = True
+                if replay_terminal:
+                    return
         # ``input_id`` is the admission identity: a retry passes the same id and the gateway
         # replays the existing admission instead of running the turn a second time.
-        receipt = await client.rpc("prompt.submit", session_id=sid,
-                                   input_id=input_id or uuid.uuid4().hex, text=text)
+        try:
+            receipt = await client.rpc("prompt.submit", session_id=sid,
+                                       input_id=input_id or uuid.uuid4().hex, text=text)
+        except GatewayRPCError as exc:
+            text_err = str(exc).lower()
+            if reattach and ("busy" in text_err or "conflict" in text_err or "inflight" in text_err or "in_flight" in text_err):
+                # The original admission is still running on the remote: just stay attached.
+                receipt = {"status": "started"}
+            else:
+                raise
         if isinstance(receipt, dict) and receipt.get("status") == "terminal":
             await _emit_terminal_receipt(client, sid, receipt)
             return
@@ -330,19 +407,19 @@ async def run_turn(args):
         with open(args.input_file, "r", encoding="utf-8") as fh:
             text = fh.read()
     async with connect_gateway() as client:
-        sid = args.session_id or ""
         try:
-            if sid:
-                await client.rpc("session.resume", session_id=sid)
-            else:
-                created = await client.rpc("session.create", source="tui",
-                                           request_id=uuid.uuid4().hex)
-                sid = created.get("stored_session_id") or created.get("session_id")
-                emit({"event": "session.created", "session_id": sid})
+            sid, snap = await _resume_or_create(client, args.session_id or "")
         except GatewayRPCError as exc:
             emit({"event": "run.failed", "error": "%s%s" % (exc, exc.data or "")})
             return
-        await _drive_turn(client, sid, text, (getattr(args, "input_id", "") or "").strip())
+        if isinstance(snap, dict):
+            _emit_cursor(snap.get("replay_epoch"), snap.get("last_sequence"))
+        await _drive_turn(
+            client, sid, text, (getattr(args, "input_id", "") or "").strip(),
+            reattach=bool(getattr(args, "reattach", False)),
+            replay_epoch=(getattr(args, "replay_epoch", "") or "") or None,
+            last_sequence=getattr(args, "last_sequence", -1),
+        )
 
 
 def _parse_compress_args(rest):
@@ -493,6 +570,38 @@ async def run_slash(args):
             emit({"event": "local.output", "text": "Error: %s" % exc})
 
 
+async def run_probe(args):
+    """Cheap connectivity probe: reach the gateway, resume the session read-only and report
+    running state, replay cursor and any pending prompts."""
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    sid = args.session_id or ""
+    result = {"event": "probe.result", "ok": True, "session_id": sid, "found": True, "running": False}
+    try:
+        async with connect_gateway() as client:
+            if not sid:
+                await client.rpc("ping")
+                emit(result)
+                return
+            try:
+                snap = await client.rpc("session.resume", session_id=sid, omit_messages=True)
+            except GatewayRPCError as exc:
+                if _is_not_found(exc):
+                    result["found"] = False
+                else:
+                    raise
+            else:
+                result["running"] = bool(snap.get("running"))
+                result["replay_epoch"] = snap.get("replay_epoch")
+                result["last_sequence"] = snap.get("last_sequence")
+                result["pending_prompts"] = len(snap.get("prompts") or [])
+                result["open_requests"] = len(snap.get("open_requests") or [])
+                result["message_count"] = snap.get("message_count") or 0
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = str(exc)
+    emit(result)
+
+
 async def run_delete(args):
     from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
     sid = args.session_id
@@ -531,13 +640,16 @@ async def run_context(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "slash", "delete", "context"])
+    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe"])
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
     parser.add_argument("--prompt-b64", default="")
     parser.add_argument("--input-id", default="")
     parser.add_argument("--prompt-stdin", action="store_true")
+    parser.add_argument("--reattach", action="store_true")
+    parser.add_argument("--replay-epoch", default="")
+    parser.add_argument("--last-sequence", type=int, default=-1)
     args = parser.parse_args()
     if args.mode == "run":
         asyncio.run(run_turn(args))
@@ -545,6 +657,8 @@ def main():
         asyncio.run(run_slash(args))
     elif args.mode == "context":
         asyncio.run(run_context(args))
+    elif args.mode == "probe":
+        asyncio.run(run_probe(args))
     else:
         asyncio.run(run_delete(args))
 

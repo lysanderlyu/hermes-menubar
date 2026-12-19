@@ -72,6 +72,8 @@ struct PersistedSession: Codable {
     let scrollOffset: Double?
     let scrollAtBottom: Bool?
     let messageTimes: [String: Double]?
+    let replayEpoch: String?
+    let replaySeq: Int?
 }
 
 struct PersistedState: Codable {
@@ -864,6 +866,13 @@ final class SessionStore {
     var draft = ""
     var lastRequest: PendingRequest?
     var remoteOffline = false
+    var remoteBusy = false
+    var probeInFlight = false
+    var lastProbeAt: Date?
+    /// Last seen gateway event-stream cursor for this session ("replay_epoch", "last_sequence").
+    /// Used to ask `session.events.since` for missed frames and reattach instead of re-running.
+    var replayEpoch: String?
+    var replaySeq: Int?
     var inputHistory: [String] = []
     var inputHistoryIndex: Int?
     var inputHistoryDraft = ""
@@ -1239,6 +1248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         startStaleSessionCleanup()
         startUsageMonitor()
         startDailyTopicReset()
+        probeRemoteSessionsIfNeeded()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1370,6 +1380,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 if let offset = ps.scrollOffset { item.scrollOffset = CGFloat(offset) }
                 if let atBottom = ps.scrollAtBottom { item.scrollAtBottom = atBottom }
+                item.replayEpoch = ps.replayEpoch
+                item.replaySeq = ps.replaySeq
                 return item
             }
             currentIndex = min(max(0, state.currentSessionIndex ?? 0), sessions.count - 1)
@@ -1432,6 +1444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 headerLabel.stringValue = "Remote [\(host)] · offline"
                 headerLabel.textColor = .systemOrange
                 headerLabel.toolTip = "Remote tab: the last SSH attempt to \(host) failed. Send again or click Retry in the failed reply."
+            } else if session.remoteBusy {
+                headerLabel.stringValue = "Remote [\(host)] · busy"
+                headerLabel.textColor = .systemBlue
+                headerLabel.toolTip = "Remote tab: a turn is still running on \(host) though this client is not attached. Press Retry on the last failed reply to reattach, or send a new message."
             } else {
                 headerLabel.stringValue = "Remote [\(host)]"
                 headerLabel.textColor = .systemBlue
@@ -1806,7 +1822,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     responseDurations: durations,
                                     scrollOffset: item.scrollOffset.map { Double($0) },
                                     scrollAtBottom: item.scrollAtBottom,
-                                    messageTimes: times)
+                                    messageTimes: times,
+                                    replayEpoch: item.replayEpoch,
+                                    replaySeq: item.replaySeq)
         }
         let current = session
         let pending = current.queuedRequests.map {
@@ -2741,6 +2759,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateUnreadBadge()
         updateSessionTabs()
+        if let remote = session.remoteHost, !remote.isEmpty {
+            probeRemoteSessionsIfNeeded(only: session, minInterval: 15)
+        }
         if let recent = lastOtherApp, !recent.isTerminated {
             previousApp = recent
         } else if previousApp == nil {
@@ -3459,7 +3480,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     /// Copy the bridge script to the remote host's ~/.hermes/hermesbar once per launch; the
     /// remote python is the host's own Hermes venv, so the tab behaves like a local one.
+    private let remoteBridgeLock = NSLock()
+
+    /// Probe remote tabs (launch, tab switch, panel open) so the header shows offline/busy
+    /// before the next send fails. Debounced by *minInterval*; runs off the main thread.
+    private func probeRemoteSessionsIfNeeded(only item: SessionStore? = nil, minInterval: TimeInterval = 0) {
+        let targets: [SessionStore]
+        if let item {
+            targets = [item]
+        } else {
+            targets = sessions.filter { !($0.remoteHost ?? "").isEmpty }
+        }
+        for (offset, target) in targets.enumerated() {
+            guard let host = target.remoteHost, !host.isEmpty, !target.isRunning else { continue }
+            if minInterval > 0, let last = target.lastProbeAt, Date().timeIntervalSince(last) < minInterval { continue }
+            let delay = (item == nil ? 0.6 : 0.15) + Double(offset) * 1.2
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak target] in
+                guard let self, let target, self.sessions.contains(where: { $0 === target }) else { return }
+                self.probeRemoteSession(target)
+            }
+        }
+    }
+
+    private func probeRemoteSession(_ item: SessionStore) {
+        guard let host = item.remoteHost, !host.isEmpty, !item.probeInFlight, !item.isRunning else { return }
+        item.probeInFlight = true
+        item.lastProbeAt = Date()
+        let sid = item.sessionID ?? ""
+        let targetProbe = item
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            guard self.ensureRemoteBridge(host: host) else {
+                DispatchQueue.main.async { self.finishRemoteProbe(targetProbe, result: ["ok": false]) }
+                return
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + self.sshOptions + [host, self.remoteBridgeCommand(
+                mode: "probe", sid: sid.isEmpty ? nil : sid, text: nil, command: nil)]
+            let out = Pipe()
+            let errPipe = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = errPipe
+            var parsed: [String: Any]?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if obj["event"] as? String == "probe.result" {
+                        parsed = obj
+                        break
+                    }
+                }
+            } catch {
+                parsed = nil
+            }
+            let result = parsed ?? ["ok": false]
+            DispatchQueue.main.async { self.finishRemoteProbe(targetProbe, result: result) }
+        }
+    }
+
+    private func finishRemoteProbe(_ item: SessionStore, result: [String: Any]) {
+        item.probeInFlight = false
+        guard sessions.contains(where: { $0 === item }) else { return }
+        let ok = (result["ok"] as? Bool) ?? false
+        if ok {
+            item.remoteOffline = false
+            let running = (result["running"] as? Bool) ?? false
+            item.remoteBusy = running && !item.isRunning
+            if let epoch = result["replay_epoch"] as? String, !epoch.isEmpty { item.replayEpoch = epoch }
+            if let seq = result["last_sequence"] as? NSNumber { item.replaySeq = seq.intValue }
+        } else {
+            item.remoteOffline = true
+            item.remoteBusy = false
+        }
+        if sessions.indices.contains(currentIndex), sessions[currentIndex] === item {
+            updateSessionHeader()
+        }
+        updateSessionTabs()
+        updateUnreadBadge()
+        scheduleStateSave()
+    }
+
     private func ensureRemoteBridge(host: String) -> Bool {
+        remoteBridgeLock.lock()
+        defer { remoteBridgeLock.unlock() }
         if provisionedRemoteHosts.contains(host) { return true }
         let local = gatewayBridgeScriptPath
         guard FileManager.default.fileExists(atPath: local) else { return false }
@@ -3482,7 +3593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     /// Command string for running the bridge through ssh on the remote host.
     private func remoteBridgeCommand(mode: String, sid: String?, text: String?, command: String?,
-                                     inputID: String? = nil) -> String {
+                                     inputID: String? = nil, reattach: Bool = false) -> String {
         var parts = [
             "PYTHONPATH=\"$HOME/.hermes/hermes-agent\"",
             "HERMES_HOME=\"$HOME/.hermes\"",
@@ -3498,6 +3609,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             // the stable input id makes a retry replay the admission instead of re-running it.
             if let inputID, !inputID.isEmpty {
                 parts += ["--input-id", shellQuoted(inputID)]
+            }
+            if reattach {
+                parts += ["--reattach"]
+                if let epoch = session.replayEpoch, !epoch.isEmpty {
+                    parts += ["--replay-epoch", shellQuoted(epoch)]
+                }
+                if let seq = session.replaySeq {
+                    parts += ["--last-sequence", String(seq)]
+                }
             }
             parts += ["--prompt-stdin"]
         } else {
@@ -3888,6 +4008,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         restoreSessionScrollPosition(for: session)
         updateUnreadBadge()
         updateSessionTabs()
+        if let remote = session.remoteHost, !remote.isEmpty {
+            probeRemoteSessionsIfNeeded(only: session, minInterval: 15)
+        }
         if panel.isVisible, panel.isKeyWindow, inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
@@ -4261,12 +4384,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.messageTimes.removeValue(forKey: conversation.count)
             session.activities.removeValue(forKey: conversation.count)
         }
-        startRequest(request)
+        startRequest(request, isRetry: true)
         updateSessionTabs()
         scheduleStateSave()
     }
 
-    private func startRequest(_ request: PendingRequest) {
+    private func startRequest(_ request: PendingRequest, isRetry: Bool = false) {
         finishReveal()
         activeRequest = request
         session.lastRequest = request
@@ -4293,7 +4416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         if useGatewayMode {
             if isNativeLocalSession() {
-                startNativeGatewayRun(request)
+                startNativeGatewayRun(request, reattach: isRetry)
             } else {
                 startGatewayRun(request)
             }
@@ -4512,7 +4635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scheduleStateSave()
     }
 
-    private func startNativeGatewayRun(_ request: PendingRequest) {
+    private func startNativeGatewayRun(_ request: PendingRequest, reattach: Bool = false) {
         gatewayRunFinished = false
         activeRunID = "local-gateway"
         lastProcessActivity = Date()
@@ -4529,11 +4652,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 text = Self.topicSeedText(topic) + "\n\n" + text
             }
         }
-        startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil, inputID: request.requestID)
+        startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil,
+                          inputID: request.requestID, reattach: reattach)
     }
 
     private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?,
-                                   inputID: String? = nil) {
+                                   inputID: String? = nil, reattach: Bool = false) {
         stopNativeBridge()
         nativeBridgeBuffer = ""
         nativeBridgeErrorText = ""
@@ -4549,7 +4673,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
             p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: text,
-                                                                           command: command, inputID: inputID)]
+                                                                           command: command, inputID: inputID,
+                                                                           reattach: reattach)]
             promptOverStdin = mode == "run"
         } else {
             p.executableURL = URL(fileURLWithPath: hermesPythonPath)
@@ -4569,6 +4694,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 nativeBridgeTempFile = tmp
                 if let inputID, !inputID.isEmpty {
                     args += ["--input-id", inputID]
+                }
+                if reattach {
+                    args += ["--reattach"]
+                    if let epoch = targetSession.replayEpoch, !epoch.isEmpty {
+                        args += ["--replay-epoch", epoch]
+                    }
+                    if let seq = targetSession.replaySeq {
+                        args += ["--last-sequence", String(seq)]
+                    }
                 }
                 args += ["--input-file", tmp.path]
             } else {
@@ -4742,8 +4876,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func handleNativeBridgeEvent(_ event: [String: Any]) {
         guard let name = event["event"] as? String else { return }
-        if session.remoteOffline {
+        if session.remoteOffline || session.remoteBusy {
             session.remoteOffline = false
+            session.remoteBusy = false
             updateSessionHeader()
         }
         switch name {
@@ -4752,6 +4887,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 sessionID = sid
                 saveState()
             }
+        case "session.recreated":
+            // The stored remote session no longer exists on the host: the bridge created a new
+            // one; adopt its id and reset the replay cursor instead of failing on a dead sid.
+            if let sid = event["session_id"] as? String, !sid.isEmpty {
+                sessionID = sid
+                session.replayEpoch = nil
+                session.replaySeq = nil
+                saveState()
+                if !suppressUI {
+                    statusLabel.stringValue = "Remote session was missing — started a new remote chat"
+                }
+            }
+        case "replay.cursor":
+            if let epoch = event["replay_epoch"] as? String, !epoch.isEmpty {
+                session.replayEpoch = epoch
+            }
+            if let seq = event["last_sequence"] as? NSNumber {
+                session.replaySeq = seq.intValue
+            }
+            scheduleStateSave()
         case "local.output":
             if let text = event["text"] as? String {
                 if session.silentSlash {
