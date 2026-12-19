@@ -852,6 +852,8 @@ final class SessionStore {
     var stdoutBuffer = ""
     var stderrText = ""
     var draft = ""
+    var lastRequest: PendingRequest?
+    var remoteOffline = false
     var inputHistory: [String] = []
     var inputHistoryIndex: Int?
     var inputHistoryDraft = ""
@@ -1395,9 +1397,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         refreshCurrentTabTokens()
         guard !suppressUI, headerLabel != nil else { return }
         if let host = session.remoteHost, !host.isEmpty {
-            headerLabel.stringValue = "Remote [\(host)]"
-            headerLabel.textColor = .systemBlue
-            headerLabel.toolTip = "Remote tab: this tab talks to the Hermes on \(host) over SSH. Its sessions, skills, memory and media live on that host."
+            if session.remoteOffline {
+                headerLabel.stringValue = "Remote [\(host)] · offline"
+                headerLabel.textColor = .systemOrange
+                headerLabel.toolTip = "Remote tab: the last SSH attempt to \(host) failed. Send again or click Retry in the failed reply."
+            } else {
+                headerLabel.stringValue = "Remote [\(host)]"
+                headerLabel.textColor = .systemBlue
+                headerLabel.toolTip = "Remote tab: this tab talks to the Hermes on \(host) over SSH. Its sessions, skills, memory and media live on that host."
+            }
         } else {
             headerLabel.stringValue = "Local"
             headerLabel.textColor = .secondaryLabelColor
@@ -3541,7 +3549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func fetchRemoteMedia(host: String, remotePath: String, to cacheURL: URL) {
-        let key = "\(host)|\(remotePath)"
+        let key = "\(host)|\(cacheURL.lastPathComponent)"
         guard !remoteMediaLoading.contains(key), !remoteMediaFailed.contains(key) else { return }
         remoteMediaLoading.insert(key)
         let opts = sshOptions
@@ -4115,20 +4123,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
         let localAttachments = attachments.map { archiveAttachment($0) }
         let remoteTargetHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
-        var outgoingAttachments = localAttachments
         if let host = remoteTargetHost, !localAttachments.isEmpty {
             // The remote Hermes can only read files on its own disk: copy every outgoing
             // attachment to the host's ~/.hermes/hermesbar/incoming and list those paths.
-            var uploaded: [URL] = []
-            for url in localAttachments {
-                guard let remotePath = uploadAttachmentToRemote(url, host: host) else {
-                    statusLabel.stringValue = "Cannot upload \(url.lastPathComponent) to \(host)"
-                    return
+            // Upload off the main thread so a slow link does not freeze the UI.
+            let targetSession = session
+            let pendingText = text
+            inputField.isEnabled = false
+            statusLabel.stringValue = "Uploading to \(host)…"
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var uploaded: [URL] = []
+                var failedName: String?
+                for url in localAttachments {
+                    if let self, let remotePath = self.uploadAttachmentToRemote(url, host: host) {
+                        uploaded.append(URL(fileURLWithPath: remotePath))
+                    } else {
+                        failedName = url.lastPathComponent
+                        break
+                    }
                 }
-                uploaded.append(URL(fileURLWithPath: remotePath))
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.withSession(targetSession) {
+                        self.inputField.isEnabled = true
+                        if let failedName {
+                            self.statusLabel.stringValue = "Cannot upload \(failedName) to \(host)"
+                            return
+                        }
+                        self.finishSendingMessage(text: pendingText, localAttachments: localAttachments,
+                                                  outgoingAttachments: uploaded)
+                    }
+                }
             }
-            outgoingAttachments = uploaded
+            return
         }
+        finishSendingMessage(text: text, localAttachments: localAttachments, outgoingAttachments: localAttachments)
+    }
+
+    private func finishSendingMessage(text: String, localAttachments: [URL], outgoingAttachments: [URL]) {
         var query = expandQuoteMarkers(in: text)
         if !outgoingAttachments.isEmpty {
             query += "\n\nAttachments:\n" + outgoingAttachments.map { "- \($0.path)" }.joined(separator: "\n")
@@ -4175,9 +4207,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scheduleStateSave()
     }
 
+    /// Re-run the last request after a failed turn: drops the trailing error placeholder and
+    /// starts a fresh assistant bubble (the user message stays where it is).
+    private func retryLastRequest() {
+        guard !isRunning, let request = session.lastRequest else { return }
+        if let last = conversation.last, last.0 == "assistant", last.1.hasPrefix("(error)") {
+            removeCachedMessage(conversation.count - 1)
+            conversation.removeLast()
+            session.messageTimes.removeValue(forKey: conversation.count)
+            session.activities.removeValue(forKey: conversation.count)
+        }
+        startRequest(request)
+        updateSessionTabs()
+        scheduleStateSave()
+    }
+
     private func startRequest(_ request: PendingRequest) {
         finishReveal()
         activeRequest = request
+        session.lastRequest = request
         interruptedRequest = false
         assistantText = ""
         visibleAssistantText = ""
@@ -4587,8 +4635,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             }
                         } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                             let msg = errText.isEmpty ? "gateway bridge exited (\(proc.terminationStatus))" : String(errText.suffix(200))
+                            self.markRemoteOffline()
                             self.finishGatewayRun(status: .failed, message: "Error: \(msg)")
                         } else {
+                            self.markRemoteOffline()
                             self.finishGatewayRun(status: .failed, message: "Error: gateway bridge ended early")
                         }
                     }
@@ -4635,6 +4685,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func handleNativeBridgeEvent(_ event: [String: Any]) {
         guard let name = event["event"] as? String else { return }
+        if session.remoteOffline {
+            session.remoteOffline = false
+            updateSessionHeader()
+        }
         switch name {
         case "session.created":
             if let sid = event["session_id"] as? String, !sid.isEmpty {
@@ -5081,7 +5135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else if status == .failed {
             if let idx = activeAssistantIndex, idx < conversation.count,
                assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                conversation[idx] = ("assistant", "(error) \(message)")
+                let retry = session.lastRequest == nil ? "" : "\n\n[Retry](hermesbar-retry://retry)"
+                conversation[idx] = ("assistant", "(error) \(message)\(retry)")
+            } else if session.lastRequest != nil, let idx = activeAssistantIndex, idx < conversation.count {
+                // Partial reply kept: still offer Retry under the cut-off text.
+                conversation[idx] = ("assistant", conversation[idx].1 + "\n\n[Retry](hermesbar-retry://retry)")
             }
             if !suppressUI { statusLabel.stringValue = message }
             runState = .failed
@@ -5106,8 +5164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         finishOrNext()
     }
 
+    /// A remote tab's bridge died without producing a usable reply: flag the tab as offline
+    /// (header badge turns orange) until the next bridge event proves the host is back.
+    private func markRemoteOffline() {
+        guard let host = session.remoteHost, !host.isEmpty else { return }
+        session.remoteOffline = true
+        if !suppressUI { updateSessionHeader() }
+    }
+
     private func failGatewayRun(_ message: String) {
         guard isRunning, !gatewayRunFinished else { return }
+        markRemoteOffline()
         finishGatewayRun(status: .failed, message: "Error: \(message)")
     }
 
@@ -8636,9 +8703,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             return true
         }
+        if url.scheme?.lowercased() == "hermesbar-retry" {
+            retryLastRequest()
+            return true
+        }
         if url.isFileURL {
             let path = url.path
             if case .remoteHost(let host) = fileLinkOrigin(path) {
+                // A remote media path whose fetch failed retries on click instead of staying
+                // dead for the whole process lifetime.
+                if let local = normalizedLocalPath(path) {
+                    let mediaKey = "\(host)|\(remoteMediaCacheURL(host: host, path: local).lastPathComponent)"
+                    if remoteMediaFailed.contains(mediaKey) {
+                        remoteMediaFailed.remove(mediaKey)
+                        _ = resolveMediaPath(path)
+                        return true
+                    }
+                }
                 // Remote tab paths belong to the SSH host: text/dir links open nvim there.
                 // Cached remote copies (media/remote/<host>/) and local archive attachments
                 // are inside the media library and fall through to the in-app preview below.
