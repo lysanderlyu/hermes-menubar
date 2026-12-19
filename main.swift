@@ -8785,7 +8785,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         let table = NSTextTable()
                         table.numberOfColumns = 1
                         table.layoutAlgorithm = .fixedLayoutAlgorithm
-                        if contentWidth > 0 {
+                        let codeSource = parsed.attributedSubstring(from: range).string
+                            .trimmingCharacters(in: CharacterSet.newlines)
+                        let isSingleLineCode = !codeSource.contains("\n")
+                        let longestLine = codeSource.components(separatedBy: "\n")
+                            .map { ($0 as NSString).size(withAttributes: [.font: mono]).width }
+                            .max() ?? 0
+                        if isSingleLineCode, contentWidth > 0 {
+                            // Short one-liners hug their text instead of stretching to the full
+                            // bubble width, so the Copy button sits right beside the code.
+                            let fit = min(contentWidth - 16, max(80, ceil(longestLine) + 72))
+                            table.setContentWidth(fit, type: .absoluteValueType)
+                        } else if contentWidth > 0 {
                             table.setContentWidth(max(80, contentWidth - 16), type: .absoluteValueType)
                         } else {
                             table.setContentWidth(100, type: .percentageValueType)
