@@ -2,6 +2,24 @@
 
 Tiny macOS menu-bar chat widget for Hermes Agent. Native Swift/AppKit; no Electron.
 
+## Demo
+
+![Multi-session tabs: local chat, remote SSH tab, file preview](docs/screenshots/multi-session.gif)
+
+*Multiple chats with per-tab state, scope badges (`L` local / blue `R` remote) and switchable tabs — the GIF cycles through a local chat, a remote SSH tab and a file-preview tab.*
+
+**Local chat — Markdown, inline images, sent-image thumbnails, multi-line composer**
+
+![Local chat with markdown and inline image](docs/screenshots/local-chat.png)
+
+**Remote SSH tab — `Remote [<host>]` badge, remote image copied over SSH and rendered inline, remote file paths clickable to open in nvim on the host**
+
+![Remote SSH tab](docs/screenshots/remote-session.png)
+
+**File preview — `MEDIA:` / text-document preview card with syntax highlighting; file links open in nvim, images in the in-app preview**
+
+![File preview card](docs/screenshots/file-preview.png)
+
 ## Features
 
 - Menu-bar icon defaults to a monochrome chat-bubbles template; right-click → `Choose Icon…` to pick any image, or `Reset Icon` to restore the default.
