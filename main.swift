@@ -7988,4 +7988,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
+signal(SIGPIPE, SIG_IGN)   // 子进程先退时往管道写会触发 SIGPIPE 直接杀进程；忽略后 write 返回 EPIPE，由 try? 吞掉
 app.run()
