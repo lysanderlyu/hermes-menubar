@@ -3103,20 +3103,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         lastTypingAt = Date()
         updateSuggestions()
         updateInputHeight()
-        session.draft = inputField.stringValue
+        // While editing, the field editor owns the live text; inputField.stringValue can lag.
+        session.draft = (obj.object as? NSTextView)?.string ?? inputField.stringValue
         scheduleStateSave()
     }
 
     private func updateInputHeight() {
         guard inputHeight != nil, inputField != nil else { return }
-        let width = max(120, inputField.bounds.width - 8)
-        let sample = inputField.stringValue.isEmpty ? " " : inputField.stringValue
+        // Read the live field-editor text (stringValue can be stale mid-edit, which made a
+        // Shift+Return line break never grow the composer). Width comes from the editor's
+        // text container so wrapping matches what is actually laid out.
+        let editor = inputField.currentEditor() as? NSTextView
+        let live = editor?.string ?? inputField.stringValue
+        let font = (editor?.typingAttributes[.font] as? NSFont) ?? inputField.font ?? NSFont.systemFont(ofSize: fontSize)
+        let sample = live.isEmpty ? " " : live
+        let editorWidth = (editor?.textContainer?.containerSize.width ?? 0) - 2 * (editor?.textContainer?.lineFragmentPadding ?? 0)
+        let width = max(120, editorWidth > 40 ? editorWidth : inputField.bounds.width - 12)
         let rect = (sample as NSString).boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            with: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: inputField.font ?? NSFont.systemFont(ofSize: fontSize)]
+            attributes: [.font: font]
         )
-        let target = min(120, max(32, ceil(rect.height) + 12))
+        // Size the box from the font's real line height (one line must fit even at large fonts;
+        // five lines is the cap and it scales with the font).
+        let lineHeight = ceil(("Ag" as NSString).size(withAttributes: [.font: font]).height)
+        let minHeight = max(32, lineHeight + 14)
+        let maxHeight = min(260, max(120, lineHeight * 5 + 16))
+        let target = min(maxHeight, max(minHeight, ceil(rect.height) + 12))
         if abs(inputHeight.constant - target) > 0.5 {
             inputHeight.constant = target
         }
@@ -9239,6 +9252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let event = NSApp.currentEvent,
                !event.modifierFlags.intersection([.shift, .option]).isEmpty {
                 textView.insertText("\n", replacementRange: textView.selectedRange())
+                updateInputHeight()
+                session.draft = textView.string
+                scheduleStateSave()
                 return true
             }
             sendMessage()
