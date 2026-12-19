@@ -756,11 +756,20 @@ final class ClickableTextView: NSTextView {
             extra.append(quoteItem)
         }
         if let url = fileURL(at: event) {
+            let info = (delegate as? AppDelegate)?.linkTargetInfo(url)
+            let isRemote = info?.isRemote ?? false
+            let isDir = info?.isDirectory ?? url.hasDirectoryPath
             let pathItem = NSMenuItem(title: "Copy Absolute Path", action: #selector(copyAbsolutePath(_:)), keyEquivalent: "")
             pathItem.target = self
             pathItem.representedObject = url
             extra.append(pathItem)
-            let fileItem = NSMenuItem(title: "Copy File", action: #selector(copyFile(_:)), keyEquivalent: "")
+            let fileTitle: String
+            if isRemote {
+                fileTitle = isDir ? "Copy Folder To Local" : "Copy File To Local"
+            } else {
+                fileTitle = isDir ? "Copy Folder" : "Copy File"
+            }
+            let fileItem = NSMenuItem(title: fileTitle, action: #selector(copyFile(_:)), keyEquivalent: "")
             fileItem.target = self
             fileItem.representedObject = url
             extra.append(fileItem)
@@ -3848,12 +3857,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    /// "Copy File" for a transcript file link. Local files go straight to the pasteboard; a
-    /// remote-tab path is fetched over ssh into the remote media cache first, then the local
-    /// copy is put on the pasteboard so Finder can paste it.
+    private var remoteKindCache: [String: Bool] = [:]
+
+    /// Right-click menu helper: is this link a remote-host path, and is it a directory?
+    /// Remote kind is checked with `ssh test -d` (2 s connect timeout) and cached per path.
+    func linkTargetInfo(_ url: URL) -> (isRemote: Bool, isDirectory: Bool) {
+        let path = url.path
+        if case .remoteHost(let host) = fileLinkOrigin(path) {
+            return (true, remotePathIsDirectory(path, host: host))
+        }
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        return (false, exists && isDir.boolValue)
+    }
+
+    private func remotePathIsDirectory(_ path: String, host: String) -> Bool {
+        let key = "\(host)|\(path)"
+        if let cached = remoteKindCache[key] { return cached }
+        if path.hasSuffix("/") {
+            remoteKindCache[key] = true
+            return true
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2",
+                       "-o", "StrictHostKeyChecking=accept-new", host,
+                       "test -d -- " + remoteShellPath(path)]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        var isDir = false
+        do {
+            try p.run()
+            p.waitUntilExit()
+            isDir = p.terminationStatus == 0
+        } catch {
+            isDir = false
+        }
+        remoteKindCache[key] = isDir
+        return isDir
+    }
+
+    /// Copy a whole remote directory to the local media cache (tar stream over ssh) and put the
+    /// local folder URL on the pasteboard.
+    private func copyRemoteFolderToLocal(host: String, remotePath: String) {
+        guard let local = normalizedLocalPath(remotePath) else { return }
+        let ns = local as NSString
+        let name = ns.lastPathComponent
+        guard !name.isEmpty, name != "/" else { return }
+        let safeHost = host.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let base = remoteMediaRootURL
+            .appendingPathComponent(safeHost, isDirectory: true)
+            .appendingPathComponent("folders", isDirectory: true)
+        let dest = base.appendingPathComponent(name, isDirectory: true)
+        if !isRunning { statusLabel.stringValue = "Copying folder \(name) from \(host)…" }
+        logBridgeError("copy remote folder: \(remotePath) host=\(host)")
+        let opts = sshOptions
+        let parentPath = ns.deletingLastPathComponent
+        let remoteCmd = "tar -cf - -C " + remoteShellPath(parentPath) + " " + shellQuoted(name)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+            let tmpParent = base.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
+            let extract = tmpParent.appendingPathComponent(name, isDirectory: true)
+            var ok = false
+            var errText = ""
+            do {
+                try FileManager.default.createDirectory(at: tmpParent, withIntermediateDirectories: true)
+                let sshP = Process()
+                sshP.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                sshP.arguments = ["-T"] + opts + [host, remoteCmd]
+                sshP.standardInput = FileHandle.nullDevice
+                let pipe = Pipe()
+                sshP.standardOutput = pipe
+                let errPipe = Pipe()
+                sshP.standardError = errPipe
+                let tarP = Process()
+                tarP.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+                tarP.arguments = ["-xf", "-", "-C", tmpParent.path]
+                tarP.standardInput = pipe
+                tarP.standardError = errPipe
+                try sshP.run()
+                try tarP.run()
+                sshP.waitUntilExit()
+                tarP.waitUntilExit()
+                if let e = try? errPipe.fileHandleForReading.readToEnd(), let text = String(data: e, encoding: .utf8) {
+                    errText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                ok = sshP.terminationStatus == 0 && tarP.terminationStatus == 0
+                    && FileManager.default.fileExists(atPath: extract.path)
+                if ok {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: extract, to: dest)
+                }
+            } catch {
+                ok = false
+            }
+            try? FileManager.default.removeItem(at: tmpParent)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    copyURLFileToPasteboard(dest)
+                    if !self.isRunning { self.statusLabel.stringValue = "Copied folder \(name) from \(host)" }
+                    self.logBridgeError("copy remote folder ok: \(host) \(remotePath) -> \(dest.path)")
+                } else {
+                    if !self.isRunning { self.statusLabel.stringValue = "Cannot copy folder \(name) from \(host) — try again" }
+                    self.logBridgeError("copy remote folder failed: \(host) \(remotePath) \(errText.suffix(160))")
+                }
+            }
+        }
+    }
+
+    /// "Copy File" / "Copy Folder" for a transcript file link. Local items go straight to the
+    /// pasteboard; a remote-tab path is fetched over ssh into the local cache first (a file via
+    /// `cat`, a directory via a tar stream), then the local copy is put on the pasteboard so
+    /// Finder can paste it.
     func copyFileLink(_ url: URL) {
         let path = url.path
         if case .remoteHost(let host) = fileLinkOrigin(path) {
+            if remotePathIsDirectory(path, host: host) {
+                copyRemoteFolderToLocal(host: host, remotePath: path)
+                return
+            }
             guard let local = normalizedLocalPath(path) else { return }
             let cacheURL = remoteMediaCacheURL(host: host, path: local)
             let name = url.lastPathComponent
