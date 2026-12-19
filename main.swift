@@ -364,6 +364,108 @@ final class TabButton: NSButton {
     }
 }
 
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Accessory view for the "Edit SSH Remote Hosts" alert: one editable host field per row
+/// with a − button to remove it, plus a trailing blank row (and an add button) for new
+/// hosts. Manual frames inside a flipped scroll view keep the row order top-down.
+final class RemoteHostEditor: NSObject {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 204))
+    private let scroll = NSScrollView(frame: NSRect(x: 0, y: 34, width: 320, height: 170))
+    private let docView = FlippedView(frame: NSRect(x: 0, y: 0, width: 320, height: 170))
+
+    private final class Row {
+        let container = FlippedView()
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 258, height: 24))
+        let minus = NSButton(title: "−", target: nil, action: nil)
+        let original: String
+        init(original: String) {
+            self.original = original
+            field.placeholderString = "user@host or ssh alias"
+            container.addSubview(field)
+            minus.bezelStyle = .rounded
+            container.addSubview(minus)
+        }
+    }
+
+    private var rows: [Row] = []
+    private var removedOriginals: [String] = []
+
+    init(hosts: [String]) {
+        super.init()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.documentView = docView
+        view.addSubview(scroll)
+        let add = NSButton(title: "＋ Add another host", target: self, action: #selector(addRowClicked))
+        add.bezelStyle = .rounded
+        add.frame = NSRect(x: 0, y: 0, width: 320, height: 28)
+        view.addSubview(add)
+        for host in hosts { addRow(host) }
+        addRow("")
+    }
+
+    private func addRow(_ host: String) {
+        let row = Row(original: host)
+        row.field.stringValue = host
+        row.minus.target = self
+        row.minus.action = #selector(removeRowClicked(_:))
+        rows.append(row)
+        docView.addSubview(row.container)
+        relayout()
+    }
+
+    @objc private func addRowClicked() {
+        addRow("")
+    }
+
+    @objc private func removeRowClicked(_ sender: NSButton) {
+        guard let idx = rows.firstIndex(where: { $0.minus === sender }) else { return }
+        let row = rows.remove(at: idx)
+        if !row.original.isEmpty { removedOriginals.append(row.original) }
+        row.container.removeFromSuperview()
+        relayout()
+    }
+
+    private func relayout() {
+        let rowHeight: CGFloat = 24
+        let step: CGFloat = 30
+        var y: CGFloat = 4
+        for row in rows {
+            row.container.frame = NSRect(x: 0, y: y, width: 316, height: rowHeight)
+            row.field.frame = NSRect(x: 0, y: 0, width: 280, height: rowHeight)
+            row.minus.frame = NSRect(x: 286, y: 0, width: 30, height: rowHeight)
+            y += step
+        }
+        docView.frame = NSRect(x: 0, y: 0, width: 316, height: max(y + 4, scroll.contentSize.height))
+        docView.needsDisplay = true
+    }
+
+    /// Hosts in row order, trimmed, blanks dropped.
+    func hosts() -> [String] {
+        rows.map { $0.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// In-place edits of an existing row: (old host, new host).
+    func renames() -> [(String, String)] {
+        var out: [(String, String)] = []
+        for row in rows where !row.original.isEmpty {
+            let new = row.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !new.isEmpty && new != row.original { out.append((row.original, new)) }
+        }
+        return out
+    }
+
+    func removedHosts() -> [String] {
+        removedOriginals
+    }
+}
+
 final class ClickableTextView: NSTextView {
     override func copy(_ sender: Any?) {
         super.copy(sender)
@@ -1289,7 +1391,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func updateSessionHeader() {
         refreshCurrentTabTokens()
         guard !suppressUI, headerLabel != nil else { return }
-        headerLabel.stringValue = session.remoteHost.map { "Hermes · \($0)" } ?? "Hermes"
+        if let host = session.remoteHost, !host.isEmpty {
+            headerLabel.stringValue = "Remote [\(host)]"
+            headerLabel.textColor = .systemBlue
+            headerLabel.toolTip = "Remote tab: this tab talks to the Hermes on \(host) over SSH. Its sessions, skills, memory and media live on that host."
+        } else {
+            headerLabel.stringValue = "Local"
+            headerLabel.textColor = .secondaryLabelColor
+            headerLabel.toolTip = "Local tab: this tab talks to the Hermes on this Mac."
+        }
         updateSessionTabs()
     }
 
@@ -1383,7 +1493,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.statusLabel.stringValue = status.0
             button.statusLabel.textColor = status.1
             button.tag = idx
-            button.toolTip = item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab"
+            let scope = item.remoteHost.map { "Remote [\($0)]" } ?? "Local"
+            button.toolTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
         }
         if existing.count > sessions.count {
             for view in existing[sessions.count...] {
@@ -1792,9 +1903,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         background.addSubview(tint)
         panel.contentView = background
 
-        headerLabel = NSTextField(labelWithString: "Hermes")
-        headerLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        headerLabel.textColor = .labelColor
+        headerLabel = NSTextField(labelWithString: "Local")
+        headerLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        headerLabel.textColor = .secondaryLabelColor
+        headerLabel.lineBreakMode = .byTruncatingTail
+        headerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        headerLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         statusLabel = NSTextField(labelWithString: "Ready")
         statusLabel.font = NSFont.systemFont(ofSize: 11)
@@ -1866,7 +1980,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let headerStack = NSStackView(views: [statusLabel, headerSpacer, tokenStack])
+        let headerStack = NSStackView(views: [headerLabel, statusLabel, headerSpacer, tokenStack])
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.distribution = .fill
@@ -2067,7 +2181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func applyFonts(renderTranscriptNow: Bool = true) {
         guard headerLabel != nil else { return }
         let regular = NSFont.systemFont(ofSize: fontSize)
-        headerLabel.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        headerLabel.font = NSFont.systemFont(ofSize: max(10, fontSize - 3), weight: .semibold)
         statusLabel.font = regular
         inputField.font = regular
         sendButton.font = regular
@@ -2347,6 +2461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             menu.addItem(cancelAll)
             menu.addItem(NSMenuItem.separator())
             menu.addItem(makeMenuItem("Add SSH Remote Host…", #selector(addRemoteHostFromMenu)))
+            menu.addItem(makeMenuItem("Edit SSH Remote Hosts…", #selector(manageRemoteHostsFromMenu)))
             menu.addItem(makeMenuItem("End Session (Keep History)…", #selector(closeCurrentSessionPrompt)))
             menu.addItem(NSMenuItem.separator())
             let restartItem = makeMenuItem("Restart HermesBar", #selector(restartApp))
@@ -3015,6 +3130,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         UserDefaults.standard.set(host, forKey: "HermesBarLastRemoteHost")
     }
 
+    private func saveRemoteHosts(_ hosts: [String]) {
+        var seen = Set<String>()
+        let unique = hosts.filter { seen.insert($0).inserted }
+        remoteHosts = unique
+        if let host = unique.last {
+            UserDefaults.standard.set(host, forKey: "HermesBarLastRemoteHost")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "HermesBarLastRemoteHost")
+        }
+    }
+
+    /// Edit the saved SSH host list: rename, remove, reorder or add hosts. New/changed hosts
+    /// must pass the same ssh + remote Hermes probe as Add before the list is saved; a single
+    /// replaced entry is treated as a rename so open tabs follow the new name.
+    @objc private func manageRemoteHostsFromMenu() {
+        let hosts = remoteHosts
+        let alert = NSAlert()
+        alert.messageText = "Edit SSH Remote Hosts"
+        alert.informativeText = "Edit a host to rename or change it, click − to remove it, type a new host in a blank row or press ＋. Order here is the ⌘T R 1..9 order. Saving probes new or changed hosts over ssh."
+        let editor = RemoteHostEditor(hosts: hosts)
+        alert.accessoryView = editor.view
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let proposed = editor.hosts()
+        let renames = editor.renames()
+        let renameTargets = Set(renames.map { $0.1 })
+        let toProbe = proposed.filter { !hosts.contains($0) || renameTargets.contains($0) }
+        if let host = toProbe.first, !suppressUI, panel.isVisible { statusLabel.stringValue = "Testing \(host)…" }
+        probeRemoteHosts(toProbe) { [weak self] failed in
+            guard let self else { return }
+            if let failed = failed {
+                let fail = NSAlert()
+                fail.messageText = "Cannot save remote hosts"
+                fail.informativeText = failed
+                fail.alertStyle = .warning
+                fail.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                _ = fail.runModal()
+                return
+            }
+            self.saveRemoteHosts(proposed)
+            self.applyRemoteHostChange(renames: renames, removed: editor.removedHosts())
+        }
+    }
+
+    private func probeRemoteHosts(_ hosts: [String], completion: @escaping (String?) -> Void) {
+        guard let host = hosts.first else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        testRemoteHost(host) { [weak self] ok, detail in
+            if ok {
+                self?.probeRemoteHosts(Array(hosts.dropFirst()), completion: completion)
+            } else {
+                completion("\(host): \(detail)")
+            }
+        }
+    }
+
+    /// Renamed rows move their open tabs to the new host name; removed and renamed hosts drop
+    /// cached state keyed by the old name.
+    private func applyRemoteHostChange(renames: [(String, String)], removed: [String]) {
+        for host in removed + renames.map({ $0.0 }) {
+            provisionedRemoteHosts.remove(host)
+            remoteHomeCache.removeValue(forKey: host)
+            remoteMediaFailed = remoteMediaFailed.filter { !$0.hasPrefix(host + "|") }
+        }
+        guard !renames.isEmpty else { return }
+        var touched = false
+        for (oldHost, newHost) in renames {
+            for item in sessions where item.remoteHost == oldHost {
+                item.remoteHost = newHost
+                touched = true
+            }
+        }
+        if touched {
+            updateSessionHeader()
+            updateSessionTabs()
+            saveState()
+        }
+    }
+
     private var tabChordStage = 0   // 1 = after Cmd+T, 2 = after Cmd+T R
     private var tabChordTimer: Timer?
     private var provisionedRemoteHosts: Set<String> = []
@@ -3052,7 +3251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 } else {
                     tabChordStage = 2
                     let list = hosts.prefix(9).enumerated().map { "\($0.offset + 1) \($0.element)" }.joined(separator: "  ·  ")
-                    statusLabel.stringValue = "Remote host: " + list + "  ·  A add host"
+                    statusLabel.stringValue = "Remote host: " + list + "  ·  A add host  ·  E edit hosts"
                 }
                 return true
             }
@@ -3060,6 +3259,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if key == "a" || key == "+" {
                 cancelTabChord()
                 addRemoteHostFromMenu()
+                return true
+            }
+            if key == "e" {
+                cancelTabChord()
+                manageRemoteHostsFromMenu()
                 return true
             }
             if let n = Int(key), n >= 1, n <= min(9, remoteHosts.count) {
@@ -3089,6 +3293,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let add = NSMenuItem(title: "＋ Add SSH Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
             add.target = self
             menu.addItem(add)
+            let edit = NSMenuItem(title: "Edit SSH Remote Hosts…", action: #selector(manageRemoteHostsFromMenu), keyEquivalent: "")
+            edit.target = self
+            menu.addItem(edit)
         } else {
             for (i, host) in hosts.enumerated() {
                 let item = NSMenuItem(title: "New Tab on \(i + 1). \(host)   ⌘T R \(i + 1)", action: #selector(newRemoteTabFromMenu(_:)), keyEquivalent: "")
@@ -3100,6 +3307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let add = NSMenuItem(title: "＋ Add SSH Remote Host…", action: #selector(addRemoteHostFromMenu), keyEquivalent: "")
             add.target = self
             menu.addItem(add)
+            let edit = NSMenuItem(title: "Edit SSH Remote Hosts…", action: #selector(manageRemoteHostsFromMenu), keyEquivalent: "")
+            edit.target = self
+            menu.addItem(edit)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 2), in: sender)
     }
@@ -3227,6 +3437,170 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             parts += ["--command", shellQuoted(command ?? "")]
         }
         return parts.joined(separator: " ")
+    }
+
+    // MARK: - Remote media (origin tracking + transfer)
+
+    private var remoteHomeCache: [String: String] = [:]
+    private var remoteMediaLoading: Set<String> = []
+    private var remoteMediaFailed: Set<String> = []
+
+    /// Files pulled from a remote host's Hermes are cached under media/remote/<host>/ so they
+    /// never mix with the local Hermes media archive (category folders in media/).
+    private func remoteMediaDirectory(host: String) -> URL {
+        let safe = host.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let dir = mediaDirectoryURL
+            .appendingPathComponent("remote", isDirectory: true)
+            .appendingPathComponent(safe, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func shortPathHash(_ path: String) -> String {
+        var hash: UInt64 = 1469598103934665603
+        for b in path.utf8 { hash = (hash ^ UInt64(b)) &* 1099511628211 }
+        return String(format: "%08llx", hash & 0xffffffff)
+    }
+
+    private func remoteMediaCacheURL(host: String, path: String) -> URL {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return remoteMediaDirectory(host: host).appendingPathComponent(shortPathHash(path) + "-" + name)
+    }
+
+    /// Shell-quoted path for a remote command; a leading ~/ expands via the host's $HOME.
+    private func remoteShellPath(_ path: String) -> String {
+        if path.hasPrefix("~/") {
+            let rest = String(path.dropFirst(2))
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "$", with: "\\$")
+                .replacingOccurrences(of: "`", with: "\\`")
+            return "\"$HOME\"/\"" + rest + "\""
+        }
+        return shellQuoted(path)
+    }
+
+    /// Suffix telling where a rendered media item came from; only remote tabs need it (local
+    /// tabs are local by definition).
+    private func mediaOriginSuffix(isRemoteCopy: Bool) -> String {
+        guard let host = session.remoteHost, !host.isEmpty else { return "" }
+        return isRemoteCopy ? " · remote [\(host)]" : " · local"
+    }
+
+    /// Resolve a media path mentioned by the current tab: existing local files are used as-is;
+    /// in a remote tab a path that only exists on the SSH host is fetched once into
+    /// media/remote/<host>/ and the cached copy is returned on later renders.
+    private func resolveMediaPath(_ raw: String) -> (path: String, isRemoteCopy: Bool)? {
+        guard let local = normalizedLocalPath(raw) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.hasPrefix("/") && !trimmed.hasPrefix("~") && !trimmed.hasPrefix("file://") {
+            // Relative paths without a shell-expandable root are not remote file paths.
+            return FileManager.default.fileExists(atPath: local) ? (local, false) : nil
+        }
+        if FileManager.default.fileExists(atPath: local) { return (local, false) }
+        guard let host = session.remoteHost, !host.isEmpty else { return nil }
+        let cached = remoteMediaCacheURL(host: host, path: local)
+        if FileManager.default.fileExists(atPath: cached.path) { return (cached.path, true) }
+        // Keep ~/ as-is so the remote shell expands it against the host's own $HOME.
+        var remoteSpec = trimmed
+        if remoteSpec.hasPrefix("file://"), let url = URL(string: remoteSpec) { remoteSpec = url.path }
+        fetchRemoteMedia(host: host, remotePath: remoteSpec, to: cached)
+        return nil
+    }
+
+    private func fetchRemoteMedia(host: String, remotePath: String, to cacheURL: URL) {
+        let key = "\(host)|\(remotePath)"
+        guard !remoteMediaLoading.contains(key), !remoteMediaFailed.contains(key) else { return }
+        remoteMediaLoading.insert(key)
+        let opts = sshOptions
+        let cmd = "cat -- " + remoteShellPath(remotePath)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + opts + [host, cmd]
+            p.standardInput = FileHandle.nullDevice
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var ok = false
+            do {
+                try p.run()
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if p.terminationStatus == 0, !data.isEmpty {
+                    let part = cacheURL.deletingLastPathComponent()
+                        .appendingPathComponent(".\(cacheURL.lastPathComponent).part")
+                    try? data.write(to: part, options: .atomic)
+                    try? FileManager.default.removeItem(at: cacheURL)
+                    try? FileManager.default.moveItem(at: part, to: cacheURL)
+                    ok = FileManager.default.fileExists(atPath: cacheURL.path)
+                }
+            } catch { ok = false }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.remoteMediaLoading.remove(key)
+                if !ok { self.remoteMediaFailed.insert(key) }
+                self.clearMessageRenderCache()
+                self.renderTranscript()
+            }
+        }
+    }
+
+    private func remoteHome(_ host: String) -> String? {
+        if let cached = remoteHomeCache[host] { return cached }
+        guard let out = runSSHCapture(host: host, command: "printf %s \"$HOME\""),
+              !out.isEmpty else { return nil }
+        remoteHomeCache[host] = out
+        return out
+    }
+
+    private func runSSHCapture(host: String, command: String) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-T"] + sshOptions + [host, command]
+        p.standardInput = FileHandle.nullDevice
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    private func runSSH(host: String, command: String) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-T"] + sshOptions + [host, command]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    /// Copy an outgoing attachment to the remote host's HermesBar incoming folder and return
+    /// its absolute path there (the prompt's Attachments list must point at files that exist
+    /// on the host running Hermes).
+    private func uploadAttachmentToRemote(_ url: URL, host: String) -> String? {
+        guard let home = remoteHome(host) else { return nil }
+        let raw = url.lastPathComponent.map { $0.isWhitespace ? "_" : String($0) }.joined()
+        let name = String(UUID().uuidString.prefix(8)) + "-" + raw
+        let dir = home + "/.hermes/hermesbar/incoming"
+        guard runSSH(host: host, command: "mkdir -p " + shellQuoted(dir)) else { return nil }
+        let dest = dir + "/" + name
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/scp")
+        p.arguments = ["-q"] + sshOptions + [url.path, host + ":" + dest]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? dest : nil
     }
 
     @objc private func newSession() {
@@ -3705,13 +4079,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
 
-        let outgoingAttachments = attachments.map { archiveAttachment($0) }
+        let localAttachments = attachments.map { archiveAttachment($0) }
+        let remoteTargetHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
+        var outgoingAttachments = localAttachments
+        if let host = remoteTargetHost, !localAttachments.isEmpty {
+            // The remote Hermes can only read files on its own disk: copy every outgoing
+            // attachment to the host's ~/.hermes/hermesbar/incoming and list those paths.
+            var uploaded: [URL] = []
+            for url in localAttachments {
+                guard let remotePath = uploadAttachmentToRemote(url, host: host) else {
+                    statusLabel.stringValue = "Cannot upload \(url.lastPathComponent) to \(host)"
+                    return
+                }
+                uploaded.append(URL(fileURLWithPath: remotePath))
+            }
+            outgoingAttachments = uploaded
+        }
         var query = expandQuoteMarkers(in: text)
         if !outgoingAttachments.isEmpty {
             query += "\n\nAttachments:\n" + outgoingAttachments.map { "- \($0.path)" }.joined(separator: "\n")
         }
         let imagePath = outgoingAttachments.first(where: { ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains($0.pathExtension.lowercased()) })?.path
-        let names = outgoingAttachments.map { $0.lastPathComponent }
+        let names = localAttachments.map { $0.lastPathComponent }
         let visible: String
         if names.isEmpty {
             visible = text
@@ -3720,7 +4109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             visible = text
         }
-        let attachmentPaths = outgoingAttachments.map { $0.path }
+        let attachmentPaths = localAttachments.map { $0.path }
         let request = PendingRequest(query: query, userVisible: visible, imagePath: imagePath,
                                      attachmentPaths: attachmentPaths)
 
@@ -6260,7 +6649,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func imageAttachmentString(_ image: NSImage, maxWidth: CGFloat, maxHeight: CGFloat,
                                        linkURL: URL, alignment: NSTextAlignment,
-                                       headIndent: CGFloat = 0, tailIndent: CGFloat = 0) -> NSAttributedString {
+                                       headIndent: CGFloat = 0, tailIndent: CGFloat = 0,
+                                       toolTip: String? = nil) -> NSAttributedString {
         let scaled = scaledImage(image, maxWidth: maxWidth, maxHeight: maxHeight)
         let attachment = NSTextAttachment()
         attachment.image = scaled
@@ -6275,6 +6665,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .link: linkURL,
             .paragraphStyle: style
         ], range: NSRange(location: 0, length: out.length))
+        if let toolTip = toolTip {
+            out.addAttribute(.toolTip, value: toolTip, range: NSRange(location: 0, length: out.length))
+        }
         return out
     }
 
@@ -7004,6 +7397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     }
                     let cacheImages = shouldCacheLocalImage(messageText: text, attachmentCount: files.count)
                     var remainingImages = currentImageRenderPlan[index] ?? 0
+                    // User attachments are always local files; in a remote tab they are also
+                    // uploaded to the host, so tag them with both origins.
+                    let uploadSuffix: String = {
+                        guard let host = session.remoteHost, !host.isEmpty else { return "" }
+                        return " · local → remote [\(host)]"
+                    }()
                     for path in files {
                         let url = URL(fileURLWithPath: path)
                         if isImageFile(path) {
@@ -7014,9 +7413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                     .paragraphStyle: style
                                 ]))
                                 block.append(imageAttachmentString(image, maxWidth: 200, maxHeight: 150,
-                                                                    linkURL: url, alignment: .right))
+                                                                    linkURL: url, alignment: .right,
+                                                                    toolTip: "Local file" + uploadSuffix))
                             } else {
-                                block.append(NSAttributedString(string: "\n🖼 \(url.lastPathComponent)", attributes: [
+                                block.append(NSAttributedString(string: "\n🖼 \(url.lastPathComponent)\(uploadSuffix)", attributes: [
                                     .font: bodyFont,
                                     .foregroundColor: NSColor.white.withAlphaComponent(0.95),
                                     .link: url,
@@ -7033,7 +7433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                 .paragraphStyle: style,
                                 hermesContentBlockLinkAttribute: url
                             ]
-                            block.append(NSAttributedString(string: "\n📄 \(url.lastPathComponent) · text preview\n", attributes: headerAttrs))
+                            block.append(NSAttributedString(string: "\n📄 \(url.lastPathComponent)\(uploadSuffix) · text preview\n", attributes: headerAttrs))
                             let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                             previewStyle.alignment = .left
                             previewStyle.firstLineHeadIndent = style.headIndent
@@ -7042,7 +7442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                                            color: NSColor.white.withAlphaComponent(0.95),
                                                            paragraphStyle: previewStyle, onDark: true, linkURL: url))
                         } else {
-                            block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)", attributes: [
+                            block.append(NSAttributedString(string: "\n📎 \(url.lastPathComponent)\(uploadSuffix)", attributes: [
                                 .font: bodyFont,
                                 .foregroundColor: NSColor.white.withAlphaComponent(0.95),
                                 .link: url,
@@ -7382,8 +7782,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return NSAttributedString(string: "🖼 \(label)", attributes: attrs)
         }
         var path = target
+        var rawSpec = target
         if let decoded = target.removingPercentEncoding, decoded.hasPrefix("/") || decoded.hasPrefix("~") {
             path = decoded
+            rawSpec = decoded
         }
         if path.hasPrefix("file://"), let url = URL(string: path) {
             path = url.path
@@ -7392,24 +7794,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             path = (path as NSString).expandingTildeInPath
         }
         let label = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
+        let remoteHost = session.remoteHost.flatMap { $0.isEmpty ? nil : $0 }
+        let resolved = resolveMediaPath(rawSpec)
+        let remoteSuffix: String
+        if let host = remoteHost {
+            remoteSuffix = (resolved?.isRemoteCopy == false) ? " · local" : " · remote [\(host)]"
+        } else {
+            remoteSuffix = ""
+        }
+        let displayLabel = label + remoteSuffix
+        let linkURL: URL
+        let tip: String?
+        if let resolved = resolved {
+            linkURL = URL(fileURLWithPath: resolved.path)
+            if let host = remoteHost {
+                tip = resolved.isRemoteCopy
+                    ? "Copied from remote [\(host)]: \(path)\nLocal copy: \(resolved.path)"
+                    : "Local file: \(resolved.path)"
+            } else {
+                tip = nil
+            }
+        } else {
+            linkURL = URL(fileURLWithPath: path)
+            tip = remoteHost.map { "On remote [\($0)]: \(path) — not copied here yet" }
+        }
         if !consumeImageRenderBudget() {
-            return NSAttributedString(string: "🖼 \(label)", attributes: [
+            return NSAttributedString(string: "🖼 \(displayLabel)", attributes: [
                 .font: bodyFont,
                 .foregroundColor: NSColor.linkColor,
-                .link: URL(fileURLWithPath: path),
+                .link: linkURL,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .paragraphStyle: style
             ])
         }
-        if let image = loadDisplayImage(path, maxPixelSize: 680, cache: currentMessageCacheImages) {
+        if let resolved = resolved,
+           let image = loadDisplayImage(resolved.path, maxPixelSize: 680, cache: currentMessageCacheImages) {
             return imageAttachmentString(image, maxWidth: maxWidth, maxHeight: 260,
-                                         linkURL: URL(fileURLWithPath: path), alignment: alignment,
-                                         headIndent: headIndent, tailIndent: tailIndent)
+                                         linkURL: linkURL, alignment: alignment,
+                                         headIndent: headIndent, tailIndent: tailIndent,
+                                         toolTip: tip)
         }
-        return NSAttributedString(string: "🖼 \(label)", attributes: [
+        return NSAttributedString(string: "🖼 \(displayLabel)", attributes: [
             .font: bodyFont,
             .foregroundColor: NSColor.linkColor,
-            .link: URL(fileURLWithPath: path),
+            .link: linkURL,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .paragraphStyle: style
         ])
@@ -7452,9 +7880,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if out.length > 0 && !out.string.hasSuffix("\n") {
                     out.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont, .paragraphStyle: style]))
                 }
-                if let local = normalizedLocalPath(segment.content),
-                   let preview = textDocumentPreview(local) {
-                    let url = URL(fileURLWithPath: local)
+                if let resolvedMedia = resolveMediaPath(segment.content),
+                   let preview = textDocumentPreview(resolvedMedia.path) {
+                    let local = resolvedMedia.path
+                    let remoteCopy = resolvedMedia.isRemoteCopy
+                    let originPath = normalizedLocalPath(segment.content)
+                    let url = (remoteCopy ? originPath.map { URL(fileURLWithPath: $0) } : nil) ?? URL(fileURLWithPath: local)
+                    let origin = mediaOriginSuffix(isRemoteCopy: remoteCopy)
                     let nameFont = NSFont.systemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .semibold)
                     let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                     let headerAttrs: [NSAttributedString.Key: Any] = [
@@ -7464,7 +7896,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         .paragraphStyle: style,
                         hermesContentBlockLinkAttribute: url
                     ]
-                    out.append(NSAttributedString(string: "📄 \(url.lastPathComponent) · text preview\n", attributes: headerAttrs))
+                    out.append(NSAttributedString(string: "📄 \(url.lastPathComponent)\(origin) · text preview\n", attributes: headerAttrs))
                     let previewStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                     previewStyle.alignment = .left
                     previewStyle.firstLineHeadIndent = style.headIndent
@@ -8151,8 +8583,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if url.isFileURL {
             let path = url.path
-            if let host = session.remoteHost, !host.isEmpty {
-                // Paths in a remote tab live on the SSH host; text/dir links open nvim there.
+            if let host = session.remoteHost, !host.isEmpty,
+               !FileManager.default.fileExists(atPath: path) {
+                // Paths that do not exist locally live on the SSH host: text/dir links
+                // open nvim there. Cached remote copies (media/remote/<host>/) exist
+                // locally and fall through to the in-app preview below.
                 if textLikePath(path) {
                     openInTerminalWithNvim(path, host: host)
                     return true
