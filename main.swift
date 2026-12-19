@@ -249,6 +249,12 @@ struct ContentBlockRange {
     let isUser: Bool
 }
 
+struct CodeBlockRange {
+    let range: NSRange
+    let source: String
+}
+
+let hermesCodeBlockAttribute = NSAttributedString.Key("HermesCodeBlockSource")
 let hermesContentBlockAttribute = NSAttributedString.Key("HermesContentBlock")
 let hermesInlineCodeAttribute = NSAttributedString.Key("HermesInlineCodeBg")
 let hermesContentBlockLinkAttribute = NSAttributedString.Key("HermesContentBlockLink")
@@ -489,6 +495,8 @@ final class ClickableTextView: NSTextView {
 
     private var bubbles: [ChatBubbleRange] = []
     private var contentBlocks: [ContentBlockRange] = []
+    private var codeBlocks: [CodeBlockRange] = []
+    private var copiedCodeLocation: Int?
     private var bubbleRectCache: [Int: (range: NSRange, rect: NSRect)] = [:]
     private var blockRectCache: [Int: (range: NSRange, rect: NSRect)] = [:]
     private var cachedGeometryWidth: CGFloat = -1
@@ -502,6 +510,64 @@ final class ClickableTextView: NSTextView {
     func setContentBlocks(_ blocks: [ContentBlockRange]) {
         self.contentBlocks = blocks
         needsDisplay = true
+    }
+
+    func setCodeBlocks(_ blocks: [CodeBlockRange]) {
+        self.codeBlocks = blocks
+        needsDisplay = true
+    }
+
+    private func codeCopyButtonRect(for block: CodeBlockRange) -> NSRect? {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage,
+              block.range.length > 0,
+              block.range.location + block.range.length <= storage.length else { return nil }
+        let glyphRange = lm.glyphRange(forCharacterRange: block.range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return nil }
+        let rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        let origin = textContainerOrigin
+        let w: CGFloat = 54, h: CGFloat = 22
+        return NSRect(x: origin.x + rect.maxX - w - 8, y: origin.y + rect.minY + 6, width: w, height: h)
+    }
+
+    private func drawCodeCopyButtons() {
+        guard !codeBlocks.isEmpty, let storage = textStorage else { return }
+        for block in codeBlocks where block.range.location + block.range.length <= storage.length {
+            guard let rect = codeCopyButtonRect(for: block) else { continue }
+            let copied = copiedCodeLocation == block.range.location
+            let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+            if copied {
+                NSColor.systemGreen.withAlphaComponent(0.22).setFill()
+            } else {
+                NSColor.labelColor.withAlphaComponent(0.10).setFill()
+            }
+            path.fill()
+            (copied ? NSColor.systemGreen : NSColor.labelColor.withAlphaComponent(0.35)).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            let title = copied ? "Copied" : "Copy"
+            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            let color: NSColor = copied ? .systemGreen : NSColor.labelColor.withAlphaComponent(0.8)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let size = (title as NSString).size(withAttributes: attrs)
+            let textOrigin = NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
+            (title as NSString).draw(at: textOrigin, withAttributes: attrs)
+        }
+    }
+
+    private func copyCodeBlock(_ block: CodeBlockRange) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(block.source, forType: .string)
+        markInternalPasteboardWrite(pb)
+        copiedCodeLocation = block.range.location
+        needsDisplay = true
+        let location = block.range.location
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.copiedCodeLocation == location else { return }
+            self.copiedCodeLocation = nil
+            self.needsDisplay = true
+        }
     }
 
     func invalidateGeometryCaches() {
@@ -542,6 +608,7 @@ final class ClickableTextView: NSTextView {
         drawContentBlocks(in: visible)
         drawInlineCodeBackgrounds(in: visible)
         super.draw(dirtyRect)
+        drawCodeCopyButtons()
     }
 
     // NSAttributedString.backgroundColor paints the whole line fragment for a range that
@@ -685,6 +752,14 @@ final class ClickableTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseDown, !codeBlocks.isEmpty {
+            for block in codeBlocks {
+                if let rect = codeCopyButtonRect(for: block), rect.contains(point) {
+                    copyCodeBlock(block)
+                    return
+                }
+            }
+        }
         let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         if let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 {
             let idx = lm.characterIndex(for: containerPoint, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
@@ -1081,6 +1156,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var streamPrefixLength = 0
     private var streamPrefixBubbles: [ChatBubbleRange] = []
     private var streamPrefixContentBlocks: [ContentBlockRange] = []
+    private var streamPrefixCodeBlocks: [CodeBlockRange] = []
+
+    /// Code-block spans (merged across syntax-highlight color runs) in a rendered message.
+    private func extractedCodeBlocks(from attributed: NSAttributedString) -> [CodeBlockRange] {
+        guard attributed.length > 0 else { return [] }
+        var result: [CodeBlockRange] = []
+        attributed.enumerateAttribute(hermesCodeBlockAttribute,
+                                      in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+            guard let source = value as? String, range.length > 0 else { return }
+            if let last = result.last,
+               last.range.location + last.range.length == range.location,
+               last.source == source {
+                result[result.count - 1] = CodeBlockRange(
+                    range: NSRange(location: last.range.location, length: last.range.length + range.length),
+                    source: source)
+            } else {
+                result.append(CodeBlockRange(range: range, source: source))
+            }
+        }
+        return result
+    }
 
     private var tabStack: NSStackView!
     private var addTabButton: NSButton!
@@ -7757,10 +7853,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         streamPrefixLength = 0
         streamPrefixBubbles = []
         streamPrefixContentBlocks = []
+        streamPrefixCodeBlocks = []
     }
 
     private func storeStreamingPrefixIfPossible(bubbles: [ChatBubbleRange],
                                                 contentBlocks: [ContentBlockRange],
+                                                codeBlocks: [CodeBlockRange],
                                                 usableWidth: CGFloat) {
         guard let idx = activeAssistantIndex, idx == conversation.count - 1,
               idx >= 0, idx < conversation.count,
@@ -7788,6 +7886,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         streamPrefixLength = prefixLength
         streamPrefixBubbles = Array(bubbles.dropLast())
         streamPrefixContentBlocks = contentBlocks.filter {
+            $0.range.location + $0.range.length <= prefixLength
+        }
+        streamPrefixCodeBlocks = codeBlocks.filter {
             $0.range.location + $0.range.length <= prefixLength
         }
     }
@@ -7839,6 +7940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         block.enumerateAttribute(hermesContentBlockAttribute, in: NSRange(location: 0, length: block.length)) { value, range, _ in
             if value != nil { localBlocks.append(range) }
         }
+        let localCodeBlocks = extractedCodeBlocks(from: block)
         let replaceRange = NSRange(location: streamPrefixLength, length: storage.length - streamPrefixLength)
         storage.beginEditing()
         storage.replaceCharacters(in: replaceRange, with: block)
@@ -7857,8 +7959,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         for r in localBlocks {
             newBlocks.append(ContentBlockRange(range: NSRange(location: streamPrefixLength + r.location, length: r.length), isUser: false))
         }
+        var newCodeBlocks = streamPrefixCodeBlocks
+        for cb in localCodeBlocks {
+            newCodeBlocks.append(CodeBlockRange(
+                range: NSRange(location: streamPrefixLength + cb.range.location, length: cb.range.length),
+                source: cb.source))
+        }
         transcript.setBubbles(newBubbles)
         transcript.setContentBlocks(newBlocks)
+        transcript.setCodeBlocks(newCodeBlocks)
         if pendingScrollRestoreTarget == nil, shouldStickToBottom {
             transcript.scrollToEndOfDocument(nil)
         }
@@ -7965,6 +8074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let out = NSMutableAttributedString()
         var bubbles: [ChatBubbleRange] = []
         var contentBlocks: [ContentBlockRange] = []
+        var codeBlocks: [CodeBlockRange] = []
         let scrollWidth = transcriptScroll?.contentSize.width ?? 600
         let containerWidth = transcript.textContainer?.size.width ?? max(200, scrollWidth - transcript.textContainerInset.width * 2)
         let padding = transcript.textContainer?.lineFragmentPadding ?? 4
@@ -8008,6 +8118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     out.append(cached.attributed)
                     for r in cached.contentBlocks {
                         contentBlocks.append(ContentBlockRange(range: NSRange(location: start + r.location, length: r.length), isUser: isUser))
+                    }
+                    for cb in extractedCodeBlocks(from: cached.attributed) {
+                        codeBlocks.append(CodeBlockRange(
+                            range: NSRange(location: start + cb.range.location, length: cb.range.length),
+                            source: cb.source))
                     }
                     let bubbleLength = max(0, cached.attributed.length - 2)
                     if bubbleLength > 0 {
@@ -8134,9 +8249,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 let start = out.length
                 let bubbleLength = max(0, block.length - 2)
+                let localCodeBlocks = extractedCodeBlocks(from: block)
                 out.append(block)
                 for r in localBlocks {
                     contentBlocks.append(ContentBlockRange(range: NSRange(location: start + r.location, length: r.length), isUser: isUser))
+                }
+                for cb in localCodeBlocks {
+                    codeBlocks.append(CodeBlockRange(
+                        range: NSRange(location: start + cb.range.location, length: cb.range.length),
+                        source: cb.source))
                 }
                 if bubbleLength > 0 {
                     let wide = !isUser && (text.contains("```") || text.contains("|"))
@@ -8166,6 +8287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         transcript.invalidateGeometryCaches()
         transcript.setBubbles(bubbles)
         transcript.setContentBlocks(contentBlocks)
+        transcript.setCodeBlocks(codeBlocks)
         syncTranscriptFrameHeight()
         if let scroll = transcriptScroll {
             let clip = scroll.contentView
@@ -8183,7 +8305,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             scrollTargetY = clip.bounds.origin.y
         }
-        storeStreamingPrefixIfPossible(bubbles: bubbles, contentBlocks: contentBlocks, usableWidth: usableWidth)
+        storeStreamingPrefixIfPossible(bubbles: bubbles, contentBlocks: contentBlocks,
+                                       codeBlocks: codeBlocks, usableWidth: usableWidth)
     }
 
     @objc private func decreaseFont() { setFontSize(fontSize - 1) }
@@ -8641,6 +8764,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                             language = hint?.lowercased()
                         }
                         codeBlocks.append((range, language))
+                        let source = parsed.attributedSubstring(from: range).string
+                            .trimmingCharacters(in: CharacterSet.newlines)
+                        if !source.isEmpty {
+                            parsed.addAttribute(hermesCodeBlockAttribute, value: source, range: range)
+                        }
                         let mono = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
                         let p = NSMutableParagraphStyle()
                         p.alignment = .left
