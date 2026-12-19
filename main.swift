@@ -1421,7 +1421,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func tabTitle(for item: SessionStore, index: Int) -> String {
-        return "\(index + 1)  \(tabBaseTitle(for: item))"
+        let scope = (item.remoteHost?.isEmpty == false) ? "R" : "L"
+        return "\(index + 1)  \(scope) \(tabBaseTitle(for: item))"
     }
 
     private func approvalTabTopic(for item: SessionStore) -> String {
@@ -1486,9 +1487,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.layer?.backgroundColor = (idx == currentIndex
                 ? NSColor.controlAccentColor.withAlphaComponent(0.22)
                 : NSColor.clear).cgColor
-            button.titleLabel.stringValue = tabTitle(for: item, index: idx)
-            button.titleLabel.font = NSFont.systemFont(ofSize: 12, weight: idx == currentIndex ? .semibold : .regular)
-            button.titleLabel.textColor = idx == currentIndex ? .labelColor : .secondaryLabelColor
+            let tabFont = NSFont.systemFont(ofSize: 12, weight: idx == currentIndex ? .semibold : .regular)
+            let tabColor = idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
+            let tabText = tabTitle(for: item, index: idx)
+            let tabAttr = NSMutableAttributedString(string: tabText, attributes: [
+                .font: tabFont,
+                .foregroundColor: tabColor,
+            ])
+            let scopeIndex = ("\(idx + 1)  " as NSString).length
+            if scopeIndex < (tabText as NSString).length {
+                let isRemoteTab = item.remoteHost?.isEmpty == false
+                tabAttr.addAttribute(.foregroundColor,
+                                     value: isRemoteTab ? NSColor.systemBlue : NSColor.secondaryLabelColor,
+                                     range: NSRange(location: scopeIndex, length: 1))
+            }
+            button.titleLabel.attributedStringValue = tabAttr
             let status = tabStatus(for: item)
             button.statusLabel.stringValue = status.0
             button.statusLabel.textColor = status.1
