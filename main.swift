@@ -979,7 +979,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var lastOtherApp: NSRunningApplication?
     private var inputSourceToRestore: TISInputSource?
     private var fontSize: CGFloat = 13
-    private var unreadCount = 0
     private var panelReady = false
     private var inputHeight: NSLayoutConstraint!
     private var sendButtonHeight: NSLayoutConstraint!
@@ -1920,10 +1919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if doneCount > 0 { parts.append(doneCount > 1 ? "Done \(doneCount)" : "Done") }
         if stoppedCount > 0 { parts.append(stoppedCount > 1 ? "Stopped \(stoppedCount)" : "Stopped") }
         if errorCount > 0 { parts.append(errorCount > 1 ? "Error \(errorCount)" : "Error") }
-        var title = parts.joined(separator: " · ")
-        if title.isEmpty && unreadCount > 0 {
-            title = unreadCount > 99 ? "99+" : "\(unreadCount)"
-        }
+        let title = parts.joined(separator: " · ")
         if button.title != title {
             button.title = title
         }
@@ -2739,9 +2735,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func showPanel() {
         lastClipboardChangeCount = NSPasteboard.general.changeCount
-        if unreadCount != 0 {
-            unreadCount = 0
-        }
         session.unreadDone = false
         if runState != .running {
             runState = .idle
@@ -2862,7 +2855,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             panel.makeFirstResponder(inputField)
         }
         restoreInputSource()
-        if unreadCount != 0 { unreadCount = 0 }
         if session.unreadDone {
             session.unreadDone = false
             updateSessionTabs()
@@ -3895,6 +3887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         renderTranscript()
         restoreSessionScrollPosition(for: session)
         updateUnreadBadge()
+        updateSessionTabs()
         if panel.isVisible, panel.isKeyWindow, inputField.currentEditor() == nil {
             panel.makeFirstResponder(inputField)
         }
@@ -5627,7 +5620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
                 self.recordResponseDuration()
                 self.finalizeActiveActivity(error: self.runState == .failed)
-                self.session.unreadDone = true
+                self.session.unreadDone = self.suppressUI || (self.panel?.isVisible != true) || !NSApp.isActive
                 self.process = nil
                 self.activeAssistantIndex = nil
                 self.activeRequest = nil
@@ -7015,7 +7008,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             content.body = notificationPreview(question.isEmpty ? "Hermes asked a clarifying question." : question)
             content.sound = .default
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-            unreadCount += 1
             updateUnreadBadge()
         }
     }
@@ -8832,7 +8824,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
-        unreadCount += 1
         updateUnreadBadge()
     }
 
