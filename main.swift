@@ -3638,6 +3638,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var remoteHomeCache: [String: String] = [:]
     private var remoteMediaLoading: Set<String> = []
     private var remoteMediaFailed: Set<String> = []
+    /// Deferred click action for a remote file that is still being fetched ("preview"/"open").
+    private var remoteMediaWanted: [String: (action: String, title: String)] = [:]
 
     /// Files pulled from a remote host's Hermes are cached under media/remote/<host>/ so they
     /// never mix with the local Hermes media archive (category folders in media/).
@@ -3750,6 +3752,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard let self else { return }
                 self.remoteMediaLoading.remove(key)
                 if !ok { self.remoteMediaFailed.insert(key) }
+                if ok, let wanted = self.remoteMediaWanted.removeValue(forKey: key) {
+                    if wanted.action == "preview", let image = self.loadLocalImage(cacheURL.path) {
+                        self.showImagePreview(image: image, title: wanted.title)
+                    } else if wanted.action == "open" {
+                        NSWorkspace.shared.open(cacheURL)
+                    }
+                }
                 self.clearMessageRenderCache()
                 self.renderTranscript()
             }
@@ -8928,24 +8937,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if url.isFileURL {
             let path = url.path
             if case .remoteHost(let host) = fileLinkOrigin(path) {
-                // A remote media path whose fetch failed retries on click instead of staying
-                // dead for the whole process lifetime.
-                if let local = normalizedLocalPath(path) {
-                    let mediaKey = "\(host)|\(remoteMediaCacheURL(host: host, path: local).lastPathComponent)"
-                    if remoteMediaFailed.contains(mediaKey) {
-                        remoteMediaFailed.remove(mediaKey)
-                        _ = resolveMediaPath(path)
+                guard let local = normalizedLocalPath(path) else { return false }
+                let cacheURL = remoteMediaCacheURL(host: host, path: local)
+                let mediaKey = "\(host)|\(cacheURL.lastPathComponent)"
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                if remoteMediaFailed.contains(mediaKey) {
+                    remoteMediaFailed.remove(mediaKey)
+                }
+                // Images preview in-app like local ones; fetch the remote copy first if needed.
+                if isImageFile(path) {
+                    if let image = loadLocalImage(cacheURL.path) {
+                        showImagePreview(image: image, title: name)
                         return true
                     }
+                    remoteMediaWanted[mediaKey] = ("preview", name)
+                    _ = resolveMediaPath(path)
+                    return true
                 }
-                // Remote tab paths belong to the SSH host: text/dir links open nvim there.
-                // Cached remote copies (media/remote/<host>/) and local archive attachments
-                // are inside the media library and fall through to the in-app preview below.
+                // Text/dir links open nvim on the SSH host.
                 if textLikePath(path) {
                     openInTerminalWithNvim(path, host: host)
                     return true
                 }
-                return false
+                // Other remote binaries (pdf, video, …): pull into the remote media cache, then open.
+                if FileManager.default.fileExists(atPath: cacheURL.path) {
+                    NSWorkspace.shared.open(cacheURL)
+                    return true
+                }
+                remoteMediaWanted[mediaKey] = ("open", name)
+                _ = resolveMediaPath(path)
+                return true
             }
             if isImageFile(path), let image = loadLocalImage(path) {
                 showImagePreview(image: image, title: url.lastPathComponent)
