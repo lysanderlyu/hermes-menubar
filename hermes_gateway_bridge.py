@@ -219,6 +219,24 @@ async def _stdin_commands(client, sid, state):
                 await client.rpc("session.interrupt", session_id=sid, execution_generation=gen)
             except Exception as exc:
                 emit({"event": "local.error", "text": "stop failed: %s" % exc})
+        elif kind == "steer":
+            # Join the running turn: session.redirect aborts only the in-flight model request and
+            # appends the text as a user correction (degrades to steer while tools run). A rejected
+            # answer means nothing is live to take it — the client keeps the message queued.
+            text = (cmd.get("text") or "").strip()
+            if text:
+                try:
+                    snap = await client.rpc("session.resume", session_id=sid, omit_messages=True)
+                    gen = snap.get("execution_generation")
+                    if type(gen) is not int:
+                        gen = state.get("generation")
+                    result = await client.rpc("session.redirect", session_id=sid, text=text,
+                                              execution_generation=gen)
+                    status = (result or {}).get("status") or "rejected"
+                except Exception as exc:
+                    emit({"event": "steer.result", "status": "error", "error": str(exc)})
+                else:
+                    emit({"event": "steer.result", "status": status})
 
 
 async def _stream_gateway_events(client, sid, terminal_seen):

@@ -1065,6 +1065,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var isRunning: Bool { get { session.isRunning } set { session.isRunning = newValue } }
     private var runState: RunState { get { session.runState } set { session.runState = newValue } }
     private var queuedRequests: [PendingRequest] { get { session.queuedRequests } set { session.queuedRequests = newValue } }
+    /// Set by Cmd+Return while a turn is running: the message just sent is queued and then injected
+    /// into the running turn instead of waiting for it to finish.
+    private var injectNextQueued = false
+    /// requestID of the queued message whose inject is in flight (bridge answers with steer.result).
+    private var injectingRequestID: String?
     private var activeRequest: PendingRequest? { get { session.activeRequest } set { session.activeRequest = newValue } }
     private var activeAssistantIndex: Int? { get { session.activeAssistantIndex } set { session.activeAssistantIndex = newValue } }
     private var interruptedRequest: Bool { get { session.interruptedRequest } set { session.interruptedRequest = newValue } }
@@ -2676,6 +2681,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let cancelAll = makeMenuItem("Cancel All Queued Messages", #selector(cancelAllQueued))
             cancelAll.isEnabled = !queuedRequests.isEmpty
             menu.addItem(cancelAll)
+            let injectQueued = makeMenuItem("Inject Queued Message Into Running Turn", #selector(injectQueuedFromMenu))
+            injectQueued.isEnabled = !queuedRequests.isEmpty && isRunning
+            menu.addItem(injectQueued)
             menu.addItem(NSMenuItem.separator())
             menu.addItem(makeMenuItem("Add SSH Remote Host…", #selector(addRemoteHostFromMenu)))
             menu.addItem(makeMenuItem("Edit SSH Remote Hosts…", #selector(manageRemoteHostsFromMenu)))
@@ -2736,6 +2744,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateQueueStatus()
         saveState()
         renderTranscript()
+    }
+
+    /// Join the newest queued message to the running turn (gateway session.redirect: aborts only the
+    /// in-flight model request, degrades to steer while tools run, rejected when nothing is live —
+    /// then the message simply stays queued).
+    private func injectQueuedRequest(_ request: PendingRequest) {
+        guard isRunning, queuedRequests.contains(where: { $0.requestID == request.requestID }) else { return }
+        guard request.attachmentPaths.isEmpty else {
+            statusLabel.stringValue = "Attachments can't be injected — stays queued"
+            return
+        }
+        guard nativeBridgeInput != nil else {
+            statusLabel.stringValue = "Inject needs the gateway bridge — stays queued"
+            return
+        }
+        injectingRequestID = request.requestID
+        writeNativeBridgeCommand(["cmd": "steer", "text": request.query])
+    }
+
+    @objc private func injectQueuedFromMenu() {
+        guard let last = queuedRequests.last else { return }
+        injectQueuedRequest(last)
+    }
+
+    private func handleSteerResult(_ event: [String: Any]) {
+        guard let rid = injectingRequestID else { return }
+        injectingRequestID = nil
+        let status = (event["status"] as? String) ?? ""
+        if status == "redirected" || status == "queued" {
+            if let idx = queuedRequests.firstIndex(where: { $0.requestID == rid }) {
+                queuedRequests.remove(at: idx)
+            }
+            updateQueueStatus()
+            if !suppressUI, isRunning { statusLabel.stringValue = "Injected · Replying…" }
+            refreshTabsSoon()
+            scheduleStateSave()
+        } else if !suppressUI {
+            statusLabel.stringValue = "Inject rejected — kept queued"
+        }
     }
 
     private func updateQueueStatus() {
@@ -4735,6 +4782,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateAttachmentLabel()
         hideSuggestions()
 
+        let injectNow = injectNextQueued
+        injectNextQueued = false
         if isRunning {
             renderTranscript()
             requestTranscriptScrollToEnd()
@@ -4743,6 +4792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Queued (\(queuedRequests.count))"
             updateUnreadBadge()
             scheduleStateSave()
+            if injectNow { injectQueuedRequest(request) }
             return
         }
         startRequest(request)
@@ -5527,6 +5577,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             updateUnreadBadge()
         case "approval.responded":
             if !suppressUI { statusLabel.stringValue = "Replying…" }
+        case "steer.result":
+            handleSteerResult(event)
         case "run.completed":
             recordContextTokens(from: event)
             if let output = event["output"] as? String, !output.isEmpty {
@@ -9597,6 +9649,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 session.draft = textView.string
                 scheduleStateSave()
                 return true
+            }
+            if isRunning, let event = NSApp.currentEvent,
+               event.modifierFlags.contains(.command) {
+                injectNextQueued = true
             }
             sendMessage()
             return true
