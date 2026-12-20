@@ -5522,9 +5522,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if !suppressUI {
                 if let idx = activeAssistantIndex { removeCachedMessage(idx) }
                 renderTranscript()
-                updateSessionTabs()
-                updateUnreadBadge()
             }
+            refreshTabsSoon()
+            updateUnreadBadge()
         case "approval.responded":
             if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "run.completed":
@@ -5734,7 +5734,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         gatewayRunFinished = true
         cancelAutoReconnect()
         if !suppressUI { stopWatchdog() }
-        if !suppressUI { closeActiveApproval() }
+        if !suppressUI {
+            closeActiveApproval()
+        } else if !pendingApprovals.isEmpty || !pendingClarifies.isEmpty {
+            // The background tab's turn is over: nothing is waiting on the user any more.
+            pendingApprovals.removeAll()
+            pendingClarifies.removeAll()
+        }
         gatewaySession?.invalidateAndCancel()
         gatewaySession = nil
         gatewaySSEDelegate = nil
@@ -5881,20 +5887,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return labels[choice] ?? choice
     }
 
+    private func pendingRequestID(_ event: [String: Any]) -> String {
+        (event["request_id"] as? String) ?? (event["prompt_id"] as? String) ?? ""
+    }
+
     private func presentApproval(_ event: [String: Any]) {
         pendingApprovals.append(event)
-        if panel.isVisible {
+        if panel.isVisible, !suppressUI {
             if let idx = activeAssistantIndex {
                 removeCachedMessage(idx)
             }
             renderTranscript()
             requestTranscriptScrollToEnd()
-            if !suppressUI {
-                statusLabel.stringValue = "Approval required"
-            }
-            updateSessionTabs()
-            updateUnreadBadge()
-        } else if activeApprovalAlert == nil {
+            statusLabel.stringValue = "Approval required"
+        }
+        // The tab warning (⚠) and the menu-bar title must switch to Approval even when the
+        // panel is hidden (modal alert path) or the request belongs to a background tab.
+        refreshTabsSoon()
+        updateUnreadBadge()
+        if !panel.isVisible, activeApprovalAlert == nil {
             showNextApproval()
         }
     }
@@ -5940,10 +5951,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func showNextApproval() {
-        guard activeApprovalAlert == nil, !pendingApprovals.isEmpty, isRunning else { return }
-        let event = pendingApprovals.removeFirst()
+        guard activeApprovalAlert == nil, let event = pendingApprovals.first, isRunning else { return }
         let runID = activeRunID ?? (event["run_id"] as? String ?? "")
         guard !runID.isEmpty else {
+            pendingApprovals.removeFirst()
             showNextApproval()
             return
         }
@@ -6012,6 +6023,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             self.activeApprovalChoices = []
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) {
+                // The event stays in pendingApprovals while the alert is up so the badge and
+                // tab warning remain visible; drop it now that it has been answered.
+                if let idx = self.pendingApprovals.firstIndex(where: { self.pendingRequestID($0) == (requestID ?? "") }) {
+                    self.pendingApprovals.remove(at: idx)
+                } else if !self.pendingApprovals.isEmpty {
+                    self.pendingApprovals.removeFirst()
+                }
+                self.refreshTabsSoon()
+                self.updateUnreadBadge()
                 self.showNextApproval()
                 if self.activeApprovalAlert == nil {
                     DispatchQueue.main.async { [weak self] in
@@ -7626,9 +7646,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let idx = activeAssistantIndex { removeCachedMessage(idx) }
             renderTranscript()
             requestTranscriptScrollToEnd()
-            updateSessionTabs()
-            updateUnreadBadge()
         }
+        refreshTabsSoon()
+        updateUnreadBadge()
         if !(NSApp.isActive && panel.isVisible) {
             let question = (event["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let content = UNMutableNotificationContent()
