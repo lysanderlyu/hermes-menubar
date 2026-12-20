@@ -286,6 +286,11 @@ final class TabButton: NSButton {
     let statusLabel = NSTextField(labelWithString: "")
     var onRename: (() -> Void)?
     var onCloseSession: (() -> Void)?
+    var onInjectQueued: (() -> Void)?
+    var onCancelLastQueued: (() -> Void)?
+    var onCancelAllQueued: (() -> Void)?
+    var queuedCount = 0
+    var queuedRunning = false
     var onBeginDrag: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onEndDrag: ((NSPoint) -> Void)?
@@ -335,6 +340,7 @@ final class TabButton: NSButton {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         let item = NSMenuItem(title: "Rename Tab…", action: #selector(renameFromMenu), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
@@ -342,6 +348,22 @@ final class TabButton: NSButton {
         let closeItem = NSMenuItem(title: "End Session (Keep History)…", action: #selector(closeSessionFromMenu), keyEquivalent: "")
         closeItem.target = self
         menu.addItem(closeItem)
+        if queuedCount > 0 {
+            menu.addItem(.separator())
+            let inject = NSMenuItem(title: "Inject Queued Message Into Running Turn (\(queuedCount))",
+                                    action: #selector(injectQueuedFromMenu), keyEquivalent: "")
+            inject.target = self
+            inject.isEnabled = queuedRunning
+            menu.addItem(inject)
+            let cancelLast = NSMenuItem(title: "Cancel Last Queued Message (\(queuedCount))",
+                                        action: #selector(cancelLastQueuedFromMenu), keyEquivalent: "")
+            cancelLast.target = self
+            menu.addItem(cancelLast)
+            let cancelAll = NSMenuItem(title: "Cancel All Queued Messages (\(queuedCount))",
+                                       action: #selector(cancelAllQueuedFromMenu), keyEquivalent: "")
+            cancelAll.target = self
+            menu.addItem(cancelAll)
+        }
         return menu
     }
 
@@ -351,6 +373,18 @@ final class TabButton: NSButton {
 
     @objc private func closeSessionFromMenu() {
         onCloseSession?()
+    }
+
+    @objc private func injectQueuedFromMenu() {
+        onInjectQueued?()
+    }
+
+    @objc private func cancelLastQueuedFromMenu() {
+        onCancelLastQueued?()
+    }
+
+    @objc private func cancelAllQueuedFromMenu() {
+        onCancelAllQueued?()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -957,6 +991,8 @@ final class SessionStore {
     var silentSlash = false
     var pendingApprovals: [[String: Any]] = []
     var pendingClarifies: [[String: Any]] = []
+    /// requestID of this tab's queued message whose inject is in flight (bridge answers steer.result).
+    var injectingRequestID: String?
     var lastProcessActivity = Date()
     var process: Process?
     var stdoutBuffer = ""
@@ -1068,8 +1104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// Set by Cmd+Return while a turn is running: the message just sent is queued and then injected
     /// into the running turn instead of waiting for it to finish.
     private var injectNextQueued = false
-    /// requestID of the queued message whose inject is in flight (bridge answers with steer.result).
-    private var injectingRequestID: String?
+    private var injectingRequestID: String? {
+        get { session.injectingRequestID }
+        set { session.injectingRequestID = newValue }
+    }
     private var activeRequest: PendingRequest? { get { session.activeRequest } set { session.activeRequest = newValue } }
     private var activeAssistantIndex: Int? { get { session.activeAssistantIndex } set { session.activeAssistantIndex = newValue } }
     private var interruptedRequest: Bool { get { session.interruptedRequest } set { session.interruptedRequest = newValue } }
@@ -1630,7 +1668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func tabStatus(for item: SessionStore) -> (String, NSColor) {
         if !item.pendingApprovals.isEmpty || !item.pendingClarifies.isEmpty { return ("⚠", .systemOrange) }
-        if item.isRunning { return ("●", .systemBlue) }
+        if item.isRunning { return item.queuedRequests.isEmpty ? ("●", .systemBlue) : ("●\(item.queuedRequests.count)", .systemBlue) }
         guard item.unreadDone else { return ("", .clear) }
         switch item.runState {
         case .done: return ("✓", .systemGreen)
@@ -1662,6 +1700,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             button.onRename = { [weak self] in self?.renameSession(at: idx) }
             button.onCloseSession = { [weak self] in self?.closeSession(at: idx) }
+            button.queuedCount = item.queuedRequests.count
+            button.queuedRunning = item.isRunning
+            button.onInjectQueued = { [weak self, weak item] in
+                guard let self, let target = item else { return }
+                self.withSession(target) {
+                    guard let last = self.queuedRequests.last else { return }
+                    self.injectQueuedRequest(last)
+                }
+            }
+            button.onCancelLastQueued = { [weak self, weak item] in
+                guard let self, let target = item else { return }
+                self.withSession(target) { self.cancelLastQueued() }
+            }
+            button.onCancelAllQueued = { [weak self, weak item] in
+                guard let self, let target = item else { return }
+                self.withSession(target) { self.cancelAllQueued() }
+            }
             button.onBeginDrag = { [weak self, weak button] in
                 guard let self, let button else { return }
                 self.beginTabDrag(from: idx, button: button)
@@ -2726,6 +2781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             session.removeMessageTime(at: idx)
         }
         updateQueueStatus()
+        refreshTabsSoon()
         saveState()
         renderTranscript()
     }
@@ -2742,6 +2798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         updateQueueStatus()
+        refreshTabsSoon()
         saveState()
         renderTranscript()
     }
@@ -2752,11 +2809,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func injectQueuedRequest(_ request: PendingRequest) {
         guard isRunning, queuedRequests.contains(where: { $0.requestID == request.requestID }) else { return }
         guard request.attachmentPaths.isEmpty else {
-            statusLabel.stringValue = "Attachments can't be injected — stays queued"
+            if !suppressUI { statusLabel.stringValue = "Attachments can't be injected — stays queued" }
             return
         }
         guard nativeBridgeInput != nil else {
-            statusLabel.stringValue = "Inject needs the gateway bridge — stays queued"
+            if !suppressUI { statusLabel.stringValue = "Inject needs the gateway bridge — stays queued" }
             return
         }
         injectingRequestID = request.requestID
@@ -2786,11 +2843,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func updateQueueStatus() {
-        if isRunning {
-            let count = queuedRequests.count
-            statusLabel.stringValue = count == 0 ? "Replying…" : "Queued (\(count))"
-        } else {
-            statusLabel.stringValue = "Ready"
+        if !suppressUI {
+            if isRunning {
+                let count = queuedRequests.count
+                statusLabel.stringValue = count == 0 ? "Replying…" : "Queued (\(count))"
+            } else {
+                statusLabel.stringValue = "Ready"
+            }
         }
         updateUnreadBadge()
     }
