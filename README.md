@@ -107,14 +107,15 @@ The app is installed to `/Applications/HermesBar.app` when that folder is writab
 | Edit SSH remote hosts | `Cmd+T` `R` `E` (or tray menu `Edit SSH Remote Hosts…`) |
 | Compress session | `Cmd+N` / `Ctrl+N` |
 | Close tab | `Cmd+W` |
-| Attach files | Paperclip button |
+| Attach files | Paperclip button (or drag/drop, `Cmd+V`) |
+| Remap shortcuts / preferences | Tray icon right-click → `Preferences…` |
 
 ## Notes
 
 - Each message runs `hermes chat --format stream-json --source cli` and resumes the stored session ID.
 - Non-interactive Hermes sessions may not have a TTY for approval prompts; avoid prompt-requiring dangerous commands or use Hermes normally for those.
 - To start HermesBar at login, add `/Applications/HermesBar.app` in System Settings → General → Login Items (or create a LaunchAgent).
-- The shortcut is currently fixed in `main.swift` (`registerHotKey`).
+- All in-panel shortcuts and the global show/hide hotkey are remappable: right-click the menu-bar icon → `Preferences…`, click a shortcut and press the new keys (`Esc` cancels; only combos with ⌘/⌃/⌥ are accepted; `Reset All to Defaults` restores the built-in bindings). Overrides are stored in UserDefaults `HermesBarShortcuts` and apply immediately. Chord sub-keys (`L` / `R` / `E` / `1–9` after the chord leader), `Enter` / `Shift+Enter`, `Esc`, and the digit keys in approval/clarify prompts stay fixed.
 
 ## Uninstall
 

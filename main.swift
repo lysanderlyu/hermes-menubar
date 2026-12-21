@@ -423,6 +423,294 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+// MARK: - Remappable shortcuts
+
+/// One key combination: a normalized key name (`"e"`, `"space"`, `"left"`, `"digit"` = any of 1–9)
+/// plus its modifiers. Stored in UserDefaults as its `signature` string.
+struct KeyCombo: Equatable {
+    static let digitKey = "digit"
+
+    var key: String
+    var command: Bool
+    var control: Bool
+    var option: Bool
+    var shift: Bool
+
+    init(key: String, command: Bool = false, control: Bool = false, option: Bool = false, shift: Bool = false) {
+        self.key = key
+        self.command = command
+        self.control = control
+        self.option = option
+        self.shift = shift
+    }
+
+    var signature: String {
+        var parts: [String] = []
+        if control { parts.append("ctl") }
+        if option { parts.append("opt") }
+        if command { parts.append("cmd") }
+        if shift { parts.append("shift") }
+        parts.append(key)
+        return parts.joined(separator: "+")
+    }
+
+    var display: String {
+        var s = ""
+        if control { s += "⌃" }
+        if option { s += "⌥" }
+        if shift { s += "⇧" }
+        if command { s += "⌘" }
+        return s + KeyCombo.keyDisplay(key)
+    }
+
+    init?(signature: String) {
+        let parts = signature.lowercased().split(separator: "+").map(String.init)
+        guard let last = parts.last, !last.isEmpty else { return nil }
+        var combo = KeyCombo(key: last)
+        for mod in parts.dropLast() {
+            switch mod {
+            case "ctl": combo.control = true
+            case "opt": combo.option = true
+            case "cmd": combo.command = true
+            case "shift": combo.shift = true
+            default: return nil
+            }
+        }
+        self = combo
+    }
+
+    init?(event: NSEvent) {
+        guard let name = KeyCombo.keyName(for: event) else { return nil }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        self.init(key: name, command: flags.contains(.command), control: flags.contains(.control),
+                  option: flags.contains(.option), shift: flags.contains(.shift))
+    }
+
+    static func keyDisplay(_ key: String) -> String {
+        switch key {
+        case "space": return "Space"
+        case "tab": return "Tab"
+        case "return": return "↩"
+        case "delete": return "⌫"
+        case "esc": return "Esc"
+        case "left": return "←"
+        case "right": return "→"
+        case "up": return "↑"
+        case "down": return "↓"
+        case digitKey: return "1…9"
+        default: return key.count == 1 ? key.uppercased() : key.capitalized
+        }
+    }
+
+    /// ANSI keyCode → normalized name (the whole app keys off ANSI keyCodes, so Option+letter
+    /// still names the physical letter instead of the composed character).
+    static let keyCodes: [String: UInt32] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+        "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+        "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
+        "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
+        "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45,
+        "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "delete": 51, "esc": 53,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
+        "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+        "left": 123, "right": 124, "down": 125, "up": 126,
+    ]
+
+    private static let nameByKeyCode: [UInt32: String] = Dictionary(
+        uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
+
+    static func keyName(for event: NSEvent) -> String? {
+        if let name = nameByKeyCode[UInt32(event.keyCode)] { return name }
+        guard let chars = event.charactersIgnoringModifiers?.lowercased(), chars.count == 1,
+              let scalar = chars.unicodeScalars.first, scalar.value >= 32, scalar.value < 127,
+              chars != " " else { return nil }
+        return chars
+    }
+}
+
+/// Every remappable action. Defaults mirror the historical hardcoded bindings; a user override
+/// lives in UserDefaults `HermesBarShortcuts` as [rawValue: signature].
+enum ShortcutAction: String, CaseIterable {
+    case newTabChord, newTabOption, renameTab, renameTabOption
+    case endSession, compressCommand, compressControl, clearTranscript, closeTab, interruptReply
+    case selectAllCommand, selectAllOption, copyLastReply, increaseFont, decreaseFont
+    case nextTabControlTab, prevTabControlTab, nextTabControlArrow, prevTabControlArrow
+    case tabCommandDigits, tabControlDigits
+    case scrollUpHalf, scrollDownHalf, scrollUpLine, scrollDownLine
+    case globalHotkey
+
+    var title: String {
+        switch self {
+        case .newTabChord: return "New Tab — chord leader (then L / R / E / 1–9)"
+        case .newTabOption: return "New Tab"
+        case .renameTab: return "Rename Tab"
+        case .renameTabOption: return "Rename Tab (Option variant)"
+        case .endSession: return "End Session (new session on next message)"
+        case .compressCommand: return "Compress Session"
+        case .compressControl: return "Compress Session (Control variant)"
+        case .clearTranscript: return "Clear Transcript"
+        case .closeTab: return "Close Tab"
+        case .interruptReply: return "Interrupt Reply"
+        case .selectAllCommand: return "Select All Input"
+        case .selectAllOption: return "Select All Input (Option variant)"
+        case .copyLastReply: return "Copy Last Reply"
+        case .increaseFont: return "Increase Font Size"
+        case .decreaseFont: return "Decrease Font Size"
+        case .nextTabControlTab: return "Next Tab (Control-Tab)"
+        case .prevTabControlTab: return "Previous Tab (Control-Shift-Tab)"
+        case .nextTabControlArrow: return "Next Tab (Control-Shift-Right)"
+        case .prevTabControlArrow: return "Previous Tab (Control-Shift-Left)"
+        case .tabCommandDigits: return "Switch to Tab 1–9 (Command digits)"
+        case .tabControlDigits: return "Switch to Tab 1–9 (Control digits)"
+        case .scrollUpHalf: return "Scroll Up Half Page"
+        case .scrollDownHalf: return "Scroll Down Half Page"
+        case .scrollUpLine: return "Scroll Up One Line"
+        case .scrollDownLine: return "Scroll Down One Line"
+        case .globalHotkey: return "Show / Hide Panel (global hotkey)"
+        }
+    }
+
+    var defaultCombo: KeyCombo {
+        switch self {
+        case .newTabChord: return KeyCombo(key: "t", command: true)
+        case .newTabOption: return KeyCombo(key: "t", option: true)
+        case .renameTab: return KeyCombo(key: "r", command: true)
+        case .renameTabOption: return KeyCombo(key: "r", option: true)
+        case .endSession: return KeyCombo(key: "e", control: true)
+        case .compressCommand: return KeyCombo(key: "n", command: true)
+        case .compressControl: return KeyCombo(key: "n", control: true)
+        case .clearTranscript: return KeyCombo(key: "k", command: true)
+        case .closeTab: return KeyCombo(key: "w", command: true)
+        case .interruptReply: return KeyCombo(key: "c", control: true)
+        case .selectAllCommand: return KeyCombo(key: "a", command: true)
+        case .selectAllOption: return KeyCombo(key: "a", option: true)
+        case .copyLastReply: return KeyCombo(key: "c", command: true, shift: true)
+        case .increaseFont: return KeyCombo(key: "=", command: true)
+        case .decreaseFont: return KeyCombo(key: "-", command: true)
+        case .nextTabControlTab: return KeyCombo(key: "tab", control: true)
+        case .prevTabControlTab: return KeyCombo(key: "tab", control: true, shift: true)
+        case .nextTabControlArrow: return KeyCombo(key: "right", control: true, shift: true)
+        case .prevTabControlArrow: return KeyCombo(key: "left", control: true, shift: true)
+        case .tabCommandDigits: return KeyCombo(key: KeyCombo.digitKey, command: true)
+        case .tabControlDigits: return KeyCombo(key: KeyCombo.digitKey, control: true)
+        case .scrollUpHalf: return KeyCombo(key: "u", control: true)
+        case .scrollDownHalf: return KeyCombo(key: "d", control: true)
+        case .scrollUpLine: return KeyCombo(key: "k", control: true)
+        case .scrollDownLine: return KeyCombo(key: "j", control: true)
+        case .globalHotkey: return KeyCombo(key: "space", control: true, option: true)
+        }
+    }
+}
+
+/// Accessory view for the "Preferences" alert: one row per ShortcutAction with a button that
+/// records the next key combination (Esc cancels; only combos with ⌘/⌃/⌥ are accepted).
+final class ShortcutEditor: NSObject {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 430))
+    private let scroll = NSScrollView(frame: NSRect(x: 0, y: 42, width: 460, height: 384))
+    private let docView = FlippedView(frame: NSRect(x: 0, y: 0, width: 460, height: 384))
+    private var rows: [(action: ShortcutAction, label: NSTextField, button: NSButton)] = []
+    private var initial: [ShortcutAction: KeyCombo] = [:]
+    private var pending: [ShortcutAction: KeyCombo] = [:]
+    private var recording: ShortcutAction?
+
+    init(current: [ShortcutAction: KeyCombo]) {
+        super.init()
+        initial = current
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.documentView = docView
+        view.addSubview(scroll)
+        let reset = NSButton(title: "Reset All to Defaults", target: self, action: #selector(resetClicked))
+        reset.bezelStyle = .rounded
+        reset.frame = NSRect(x: 0, y: 6, width: 190, height: 28)
+        view.addSubview(reset)
+        let hint = NSTextField(labelWithString: "Click a shortcut, then press the new keys (Esc cancels).")
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 192, y: 12, width: 268, height: 16)
+        view.addSubview(hint)
+        for action in ShortcutAction.allCases {
+            let label = NSTextField(labelWithString: action.title)
+            label.font = NSFont.systemFont(ofSize: 12)
+            label.lineBreakMode = .byTruncatingTail
+            let button = NSButton(title: "", target: self, action: #selector(buttonClicked(_:)))
+            button.bezelStyle = .rounded
+            button.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+            docView.addSubview(label)
+            docView.addSubview(button)
+            rows.append((action, label, button))
+        }
+        refreshTitles()
+        relayout()
+    }
+
+    private func relayout() {
+        let rowHeight: CGFloat = 24
+        let step: CGFloat = 30
+        var y: CGFloat = 4
+        for row in rows {
+            row.label.frame = NSRect(x: 4, y: y + 4, width: 252, height: 18)
+            row.button.frame = NSRect(x: 260, y: y, width: 192, height: rowHeight)
+            y += step
+        }
+        docView.frame = NSRect(x: 0, y: 0, width: 456, height: max(y + 4, scroll.contentSize.height))
+        docView.needsDisplay = true
+    }
+
+    private func refreshTitles() {
+        for row in rows {
+            if recording == row.action {
+                row.button.title = "Press keys…"
+            } else {
+                row.button.title = (pending[row.action] ?? initial[row.action] ?? row.action.defaultCombo).display
+            }
+        }
+    }
+
+    @objc private func buttonClicked(_ sender: NSButton) {
+        guard let idx = rows.firstIndex(where: { $0.button === sender }) else { return }
+        recording = rows[idx].action
+        refreshTitles()
+    }
+
+    @objc private func resetClicked() {
+        recording = nil
+        for action in ShortcutAction.allCases { pending[action] = action.defaultCombo }
+        refreshTitles()
+    }
+
+    /// Called from the app-wide keyDown monitor before any shortcut: true swallows the event.
+    func capture(_ event: NSEvent) -> Bool {
+        guard let action = recording else { return false }
+        if event.keyCode == 53 {  // Esc cancels recording
+            recording = nil
+            refreshTitles()
+            return true
+        }
+        guard var combo = KeyCombo(event: event),
+              combo.command || combo.control || combo.option,
+              KeyCombo.keyCodes[combo.key] != nil else { return true }
+        if action == .tabCommandDigits || action == .tabControlDigits {
+            guard let ch = combo.key.first, ch.isNumber else { return true }
+            combo.key = KeyCombo.digitKey
+        }
+        recording = nil
+        pending[action] = combo
+        refreshTitles()
+        return true
+    }
+
+    func combos() -> [ShortcutAction: KeyCombo] {
+        var out: [ShortcutAction: KeyCombo] = [:]
+        for action in ShortcutAction.allCases {
+            out[action] = pending[action] ?? initial[action] ?? action.defaultCombo
+        }
+        return out
+    }
+}
+
 /// Accessory view for the "Edit SSH Remote Hosts" alert: one editable host field per row
 /// with a − button to remove it, plus a trailing blank row (and an add button) for new
 /// hosts. Manual frames inside a flipped scroll view keep the row order top-down.
@@ -1410,6 +1698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
         }
+        loadShortcutOverrides()
         registerHotKey()
         installEscapeMonitor()
         startMemoryMonitor()
@@ -2501,6 +2790,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func installEscapeMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let editor = self?.shortcutEditor, editor.capture(event) { return nil }
             if let self, self.activeApprovalAlert != nil,
                event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                let key = event.charactersIgnoringModifiers,
@@ -2561,132 +2851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     return nil
                 }
             }
-            if event.modifierFlags.contains(.control),
-               event.keyCode == 48,
-               let self, self.panel.isKeyWindow, self.sessions.count > 1 {
-                let step = event.modifierFlags.contains(.shift) ? -1 : 1
-                self.switchToSession((self.currentIndex + step + self.sessions.count) % self.sessions.count)
-                return nil
-            }
-            if event.modifierFlags.contains(.control),
-               event.modifierFlags.contains(.shift),
-               let self, self.panel.isKeyWindow, self.sessions.count > 1 {
-                if event.keyCode == 123 {
-                    self.switchToSession((self.currentIndex - 1 + self.sessions.count) % self.sessions.count)
-                    return nil
-                }
-                if event.keyCode == 124 {
-                    self.switchToSession((self.currentIndex + 1) % self.sessions.count)
-                    return nil
-                }
-            }
-            if event.modifierFlags.contains(.control),
-               let key = event.charactersIgnoringModifiers,
-               let number = Int(key), number >= 1, number <= 9,
-               let self, self.panel.isKeyWindow, number - 1 < self.sessions.count {
-                self.switchToSession(number - 1)
-                return nil
-            }
-            if event.modifierFlags.contains(.control),
-               let self, self.panel.isKeyWindow {
-                let key = event.charactersIgnoringModifiers?.lowercased()
-                if key == "u" || key == "d",
-                   (self.inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
-                    let half = (self.transcriptScroll?.contentView.bounds.height ?? 300) * 0.5
-                    self.scrollTranscript(by: key == "u" ? -half : half)
-                    return nil
-                }
-                if key == "j" || key == "k",
-                   (self.inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
-                    self.scrollTranscript(by: key == "k" ? -self.fontSize * 1.6 : self.fontSize * 1.6)
-                    return nil
-                }
-            }
-            if event.modifierFlags.contains(.control),
-               event.charactersIgnoringModifiers?.lowercased() == "c",
-               self?.panel.isKeyWindow == true,
-               self?.isRunning == true {
-                self?.interruptCurrentRequest()
-                return nil
-            }
-            if event.modifierFlags.contains(.control),
-               !event.modifierFlags.contains(.command),
-               event.charactersIgnoringModifiers?.lowercased() == "n",
-               self?.panel.isKeyWindow == true {
-                self?.compressCurrentSession()
-                return nil
-            }
-            if event.modifierFlags.contains(.option),
-               event.keyCode == 0,
-               self?.panel.isKeyWindow == true {
-                self?.selectAllInputText()
-                return nil
-            }
-            if event.modifierFlags.contains(.option),
-               event.keyCode == 17,
-               self?.panel.isKeyWindow == true {
-                self?.newSession()
-                return nil
-            }
-            if event.modifierFlags.contains(.option),
-               event.keyCode == 15,
-               self?.panel.isKeyWindow == true {
-                self?.renameSession(at: self?.currentIndex ?? 0)
-                return nil
-            }
-            if event.modifierFlags.contains(.control),
-               !event.modifierFlags.contains(.command),
-               event.keyCode == 14,
-               self?.panel.isKeyWindow == true {
-                self?.endSessionAndStartFresh()
-                return nil
-            }
-            if event.modifierFlags.contains(.command),
-               self?.panel.isKeyWindow == true {
-                let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-                if let number = Int(key), number >= 1, number <= 9 {
-                    if let self, number - 1 < self.sessions.count {
-                        self.switchToSession(number - 1)
-                    }
-                    return nil
-                }
-                if key == "k", self?.isRunning == false {
-                    self?.clearTranscript()
-                    return nil
-                }
-                if key == "n" {
-                    self?.compressCurrentSession()
-                    return nil
-                }
-                if key == "t" {
-                    self?.beginTabChord()
-                    return nil
-                }
-                if key == "r" {
-                    self?.renameSession(at: self?.currentIndex ?? 0)
-                    return nil
-                }
-                if key == "w" {
-                    self?.closeCurrentSession()
-                    return nil
-                }
-                if key == "a" {
-                    self?.selectAllInputText()
-                    return nil
-                }
-                if key == "c", event.modifierFlags.contains(.shift) {
-                    self?.copyLastReply()
-                    return nil
-                }
-                if key == "=" || key == "+" {
-                    self?.increaseFont()
-                    return nil
-                }
-                if key == "-" {
-                    self?.decreaseFont()
-                    return nil
-                }
-            }
+            if self?.handleShortcutEvent(event) == true { return nil }
             if event.modifierFlags.contains(.command),
                event.charactersIgnoringModifiers?.lowercased() == "v",
                self?.panel.isVisible == true,
@@ -2707,11 +2872,167 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     // MARK: - Hotkey / status item
 
-    private func registerHotKey() {
-        let hotKeyID = EventHotKeyID(signature: 0x48426172, id: 1) // HBar
-        let modifiers = UInt32(controlKey | optionKey)
-        RegisterEventHotKey(UInt32(kVK_Space), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    private var shortcutEditor: ShortcutEditor?
+    private var shortcutOverrides: [String: String] = [:]
+    private var hotKeyHandlerInstalled = false
 
+    private func loadShortcutOverrides() {
+        shortcutOverrides = UserDefaults.standard.dictionary(forKey: "HermesBarShortcuts") as? [String: String] ?? [:]
+    }
+
+    /// Effective bindings: built-in defaults with the user's overrides applied.
+    private func currentShortcutCombos() -> [ShortcutAction: KeyCombo] {
+        var out: [ShortcutAction: KeyCombo] = [:]
+        for action in ShortcutAction.allCases {
+            if let sig = shortcutOverrides[action.rawValue], let combo = KeyCombo(signature: sig) {
+                out[action] = combo
+            } else {
+                out[action] = action.defaultCombo
+            }
+        }
+        return out
+    }
+
+    private func combo(for action: ShortcutAction) -> KeyCombo {
+        if let sig = shortcutOverrides[action.rawValue], let combo = KeyCombo(signature: sig) {
+            return combo
+        }
+        return action.defaultCombo
+    }
+
+    private func saveShortcutOverrides(_ combos: [ShortcutAction: KeyCombo]) {
+        var dict: [String: String] = [:]
+        for action in ShortcutAction.allCases {
+            guard let combo = combos[action], combo != action.defaultCombo else { continue }
+            dict[action.rawValue] = combo.signature
+        }
+        shortcutOverrides = dict
+        UserDefaults.standard.set(dict, forKey: "HermesBarShortcuts")
+    }
+
+    private func eventMatches(_ action: ShortcutAction, _ event: NSEvent) -> Bool {
+        guard let combo = KeyCombo(event: event) else { return false }
+        let want = self.combo(for: action)
+        if want.key == KeyCombo.digitKey {
+            return combo.command == want.command && combo.control == want.control
+                && combo.option == want.option && combo.shift == want.shift
+                && combo.key.count == 1 && (combo.key.first?.isNumber ?? false)
+        }
+        return combo == want
+    }
+
+    /// Runs the remappable shortcut bound to *event*; true when it consumed the key.
+    private func handleShortcutEvent(_ event: NSEvent) -> Bool {
+        guard panel.isKeyWindow else { return false }
+        for action in ShortcutAction.allCases where eventMatches(action, event) {
+            if performShortcut(action, event: event) { return true }
+        }
+        return false
+    }
+
+    private func performShortcut(_ action: ShortcutAction, event: NSEvent) -> Bool {
+        switch action {
+        case .nextTabControlTab, .nextTabControlArrow:
+            guard sessions.count > 1 else { return false }
+            switchToSession((currentIndex + 1) % sessions.count)
+            return true
+        case .prevTabControlTab, .prevTabControlArrow:
+            guard sessions.count > 1 else { return false }
+            switchToSession((currentIndex - 1 + sessions.count) % sessions.count)
+            return true
+        case .tabCommandDigits, .tabControlDigits:
+            guard let key = KeyCombo(event: event)?.key, let ch = key.first,
+                  let number = ch.wholeNumberValue, number >= 1, number <= 9,
+                  number - 1 < sessions.count else { return false }
+            switchToSession(number - 1)
+            return true
+        case .scrollUpHalf, .scrollDownHalf, .scrollUpLine, .scrollDownLine:
+            guard (inputField.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
+            let half = (transcriptScroll?.contentView.bounds.height ?? 300) * 0.5
+            switch action {
+            case .scrollUpHalf: scrollTranscript(by: -half)
+            case .scrollDownHalf: scrollTranscript(by: half)
+            case .scrollUpLine: scrollTranscript(by: -fontSize * 1.6)
+            default: scrollTranscript(by: fontSize * 1.6)
+            }
+            return true
+        case .interruptReply:
+            guard isRunning else { return false }
+            interruptCurrentRequest()
+            return true
+        case .compressCommand, .compressControl:
+            compressCurrentSession()
+            return true
+        case .selectAllCommand, .selectAllOption:
+            selectAllInputText()
+            return true
+        case .newTabOption:
+            newSession()
+            return true
+        case .newTabChord:
+            beginTabChord()
+            return true
+        case .renameTab, .renameTabOption:
+            renameSession(at: currentIndex)
+            return true
+        case .endSession:
+            endSessionAndStartFresh()
+            return true
+        case .clearTranscript:
+            guard !isRunning else { return false }
+            clearTranscript()
+            return true
+        case .closeTab:
+            closeCurrentSession()
+            return true
+        case .copyLastReply:
+            copyLastReply()
+            return true
+        case .increaseFont:
+            increaseFont()
+            return true
+        case .decreaseFont:
+            decreaseFont()
+            return true
+        case .globalHotkey:
+            return false
+        }
+    }
+
+    @objc private func preferencesFromMenu() {
+        shortcutEditor = nil
+        let editor = ShortcutEditor(current: currentShortcutCombos())
+        shortcutEditor = editor
+        let alert = NSAlert()
+        alert.messageText = "HermesBar Preferences"
+        alert.informativeText = "Shortcuts. Click a shortcut, then press the new key combination (Esc cancels). Saving applies immediately. Chord sub-keys (L / R / E / 1–9 after the chord leader), Enter / Shift+Enter, Esc and the digit keys in approval/clarify prompts stay fixed."
+        alert.accessoryView = editor.view
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        let response = alert.runModal()
+        shortcutEditor = nil
+        guard response == .alertFirstButtonReturn else { return }
+        saveShortcutOverrides(editor.combos())
+        registerHotKey()
+    }
+
+    private func registerHotKey() {
+        if let existing = hotKeyRef {
+            UnregisterEventHotKey(existing)
+            hotKeyRef = nil
+        }
+        let combo = self.combo(for: .globalHotkey)
+        guard let code = KeyCombo.keyCodes[combo.key] else { return }
+        var modifiers: UInt32 = 0
+        if combo.control { modifiers |= UInt32(controlKey) }
+        if combo.option { modifiers |= UInt32(optionKey) }
+        if combo.command { modifiers |= UInt32(cmdKey) }
+        if combo.shift { modifiers |= UInt32(shiftKey) }
+        let hotKeyID = EventHotKeyID(signature: 0x48426172, id: 1) // HBar
+        RegisterEventHotKey(code, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        guard !hotKeyHandlerInstalled else { return }
+        hotKeyHandlerInstalled = true
         var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
@@ -2727,6 +3048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let menu = NSMenu()
             menu.autoenablesItems = false
             menu.addItem(makeMenuItem(panel.isVisible ? "Hide" : "Show", #selector(toggleFromMenu)))
+            menu.addItem(makeMenuItem("Preferences…", #selector(preferencesFromMenu)))
             menu.addItem(makeMenuItem("Choose Icon…", #selector(chooseIcon)))
             menu.addItem(makeMenuItem("Reset Icon", #selector(resetIcon)))
             menu.addItem(makeMenuItem("Set Media Storage…", #selector(chooseMediaDirectory)))
