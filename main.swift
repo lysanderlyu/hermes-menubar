@@ -7455,19 +7455,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             winLabel.stringValue = "· Win —"
             return
         }
-        if session.remoteHost != nil {
-            tokLabel.stringValue = "Tok —"
-            costLabel.stringValue = ""
-            if let total = promptTotalsBySession[sid] {
-                ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(total)
+        if let host = session.remoteHost, !host.isEmpty {
+            if let cached = tokenStatsCache[sid] {
+                applyTokenLabel(sid: sid, stats: cached)
             } else {
-                ctxLabel.stringValue = "· Ctx —"
+                tokLabel.stringValue = "Tok —"
+                costLabel.stringValue = ""
+                if let total = promptTotalsBySession[sid] {
+                    ctxLabel.stringValue = "· Ctx " + AppDelegate.compactTokenCount(total)
+                } else {
+                    ctxLabel.stringValue = "· Ctx —"
+                }
+                if let used = contextTokensBySession[sid], let maxTok = contextMaxBySession[sid], maxTok > 0 {
+                    let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
+                    winLabel.stringValue = "· Win " + String(pct) + "%"
+                } else {
+                    winLabel.stringValue = "· Win —"
+                }
             }
-            if let used = contextTokensBySession[sid], let maxTok = contextMaxBySession[sid], maxTok > 0 {
-                let pct = Int((Double(used) / Double(maxTok) * 100).rounded())
-                winLabel.stringValue = "· Win " + String(pct) + "%"
-            } else {
-                winLabel.stringValue = "· Win —"
+            // Tok/Cost come from the SSH host's own state.db; throttle to one ssh per 15 s.
+            let last = remoteUsageFetchedAt[sid] ?? .distantPast
+            if Date().timeIntervalSince(last) >= 15 {
+                remoteUsageFetchedAt[sid] = Date()
+                fetchRemoteUsageTotals(host: host, sid: sid)
             }
             return
         }
@@ -7503,6 +7513,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 guard self.session.sessionID == sid else { return }
                 self.applyTokenLabel(sid: sid, stats: stats)
             }
+        }
+    }
+
+    private var remoteUsageFetchedAt: [String: Date] = [:]
+
+    /// Read-only sqlite3 query on an SSH host's Hermes state.db (background; 8 s ssh cap).
+    private func remoteSQLite(host: String, sql: String, completion: @escaping (String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + self.sshOptions + [host,
+                "sqlite3 -readonly \"$HOME/.hermes/state.db\" " + shellQuoted(sql)]
+            let out = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var text: String?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if p.terminationStatus == 0 { text = String(data: data, encoding: .utf8) }
+            } catch {
+                text = nil
+            }
+            DispatchQueue.main.async { completion(text) }
+        }
+    }
+
+    /// Remote tab Tok/Cost: same `session_model_usage` sums the local path reads natively.
+    private func fetchRemoteUsageTotals(host: String, sid: String) {
+        let sql = "SELECT COALESCE(SUM(input_tokens),0)||'|'||COALESCE(SUM(output_tokens),0)||'|'||"
+            + "COALESCE(SUM(cache_read_tokens),0)||'|'||COALESCE(SUM(cache_write_tokens),0)||'|'||"
+            + "COALESCE(SUM(api_call_count),0)||'|'||COALESCE(SUM(estimated_cost_usd),0) "
+            + "FROM session_model_usage WHERE session_id='\(sid)'"
+        remoteSQLite(host: host, sql: sql) { [weak self] text in
+            guard let self, let line = (text ?? "").split(separator: "\n").first.map(String.init) else { return }
+            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count == 6,
+                  let input = Int(f[0]), let output = Int(f[1]),
+                  let cacheRead = Int(f[2]), let cacheWrite = Int(f[3]),
+                  let calls = Int(f[4]), let cost = Double(f[5]) else { return }
+            let stats = (input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite, calls: calls, cost: cost)
+            self.tokenStatsCache[sid] = stats
+            guard self.session.sessionID == sid else { return }
+            self.applyTokenLabel(sid: sid, stats: stats)
         }
     }
 
@@ -7593,13 +7653,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
-    private func showTokenBreakdown() {
-        if let host = session.remoteHost, !host.isEmpty {
-            showTextPopover(anchor: tokLabel, text: "Remote tab · \(host)\nTok/Cost stats live in the remote host's state.db.")
-            return
+    /// Shared Tok breakdown text for local and remote tabs (remote passes its host name).
+    private static func tokenBreakdownText(title: String, host: String?,
+                                           rows: [(task: String, calls: Int, input: Int, output: Int, cacheRead: Int, cacheWrite: Int, cost: Double)]) -> String {
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+        let totalIn = rows.reduce(0) { $0 + $1.input }
+        let totalOut = rows.reduce(0) { $0 + $1.output }
+        let cacheR = rows.reduce(0) { $0 + $1.cacheRead }
+        let cacheW = rows.reduce(0) { $0 + $1.cacheWrite }
+        let calls = rows.reduce(0) { $0 + $1.calls }
+        let cost = rows.reduce(0.0) { $0 + $1.cost }
+        var lines: [String] = []
+        lines.append("Tok breakdown" + (title.isEmpty ? "" : " · \(title)") + (host.map { " · remote \($0)" } ?? ""))
+        lines.append("")
+        lines.append("Input        " + n(totalIn))
+        lines.append("Output       " + n(totalOut))
+        lines.append("Cache read   " + n(cacheR))
+        lines.append("Cache write  " + n(cacheW))
+        lines.append("Calls        " + n(calls))
+        lines.append("Cost         " + String(format: "$%.3f", cost))
+        if rows.count > 1 || (rows.first?.task.isEmpty == false) {
+            lines.append("")
+            lines.append("By task")
+            for r in rows {
+                let name = r.task.isEmpty ? "main" : r.task
+                lines.append("\(name)  \(n(r.calls)) calls · \(n(r.input + r.output)) tok · " + String(format: "$%.3f", r.cost))
+            }
         }
+        lines.append("")
+        lines.append("Tok = Input + Output (excludes cache read/write)")
+        return lines.joined(separator: "\n")
+    }
+
+    private func showTokenBreakdown() {
         let sid = session.sessionID ?? ""
         let title = session.customTitle ?? ""
+        if let host = session.remoteHost, !host.isEmpty {
+            guard !sid.isEmpty else {
+                showTextPopover(anchor: tokLabel, text: "Remote tab · \(host)\nNo session yet.")
+                return
+            }
+            let sql = "SELECT printf('%s|%d|%d|%d|%d|%d|%.6f', COALESCE(task,''), COALESCE(SUM(api_call_count),0), "
+                + "COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), "
+                + "COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(estimated_cost_usd),0)) "
+                + "FROM session_model_usage WHERE session_id='\(sid)' GROUP BY task ORDER BY SUM(estimated_cost_usd) DESC"
+            remoteSQLite(host: host, sql: sql) { [weak self] text in
+                guard let self else { return }
+                let rows: [(task: String, calls: Int, input: Int, output: Int, cacheRead: Int, cacheWrite: Int, cost: Double)] =
+                    (text ?? "").split(separator: "\n").compactMap { line in
+                        let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                        guard f.count == 7, let calls = Int(f[1]), let input = Int(f[2]), let output = Int(f[3]),
+                              let cacheRead = Int(f[4]), let cacheWrite = Int(f[5]), let cost = Double(f[6]) else { return nil }
+                        return (task: f[0], calls: calls, input: input, output: output,
+                                cacheRead: cacheRead, cacheWrite: cacheWrite, cost: cost)
+                    }
+                let body = rows.isEmpty
+                    ? "Remote tab · \(host)\nNo usage rows yet for this session."
+                    : Self.tokenBreakdownText(title: title, host: host, rows: rows)
+                self.showTextPopover(anchor: self.tokLabel, text: body)
+            }
+            return
+        }
         let dbPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/state.db").path
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var rows: [(task: String, calls: Int, input: Int, output: Int, cacheRead: Int, cacheWrite: Int, cost: Double)] = []
@@ -7624,35 +7740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if stmt != nil { sqlite3_finalize(stmt) }
                 sqlite3_close(db)
             }
-            let nf = NumberFormatter()
-            nf.numberStyle = .decimal
-            func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-            let totalIn = rows.reduce(0) { $0 + $1.input }
-            let totalOut = rows.reduce(0) { $0 + $1.output }
-            let cacheR = rows.reduce(0) { $0 + $1.cacheRead }
-            let cacheW = rows.reduce(0) { $0 + $1.cacheWrite }
-            let calls = rows.reduce(0) { $0 + $1.calls }
-            let cost = rows.reduce(0.0) { $0 + $1.cost }
-            var lines: [String] = []
-            lines.append("Tok breakdown" + (title.isEmpty ? "" : " · \(title)"))
-            lines.append("")
-            lines.append("Input        " + n(totalIn))
-            lines.append("Output       " + n(totalOut))
-            lines.append("Cache read   " + n(cacheR))
-            lines.append("Cache write  " + n(cacheW))
-            lines.append("Calls        " + n(calls))
-            lines.append("Cost         " + String(format: "$%.3f", cost))
-            if rows.count > 1 || (rows.first?.task.isEmpty == false) {
-                lines.append("")
-                lines.append("By task")
-                for r in rows {
-                    let name = r.task.isEmpty ? "main" : r.task
-                    lines.append("\(name)  \(n(r.calls)) calls · \(n(r.input + r.output)) tok · " + String(format: "$%.3f", r.cost))
-                }
-            }
-            lines.append("")
-            lines.append("Tok = Input + Output (excludes cache read/write)")
-            let text = lines.joined(separator: "\n")
+            let text = Self.tokenBreakdownText(title: title, host: nil, rows: rows)
             DispatchQueue.main.async {
                 self?.showTextPopover(anchor: self?.tokLabel, text: text)
             }
