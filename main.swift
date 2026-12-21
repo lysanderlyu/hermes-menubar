@@ -281,6 +281,23 @@ func copyURLFileToPasteboard(_ url: URL) {
     markInternalPasteboardWrite(pb)
 }
 
+/// Scroll view for the tab strip: a plain vertical wheel/trackpad swipe scrolls the strip
+/// sideways when tabs overflow, so hidden tabs are reachable without a horizontal gesture.
+final class TabScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaX) < 0.01, abs(event.scrollingDeltaY) > 0.01 {
+            let maxX = max(0, (documentView?.frame.width ?? 0) - contentView.bounds.width)
+            if maxX > 0 {
+                let x = min(max(0, contentView.bounds.origin.x - event.scrollingDeltaY), maxX)
+                contentView.scroll(NSPoint(x: x, y: contentView.bounds.origin.y))
+                reflectScrolledClipView(contentView)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 final class TabButton: NSButton {
     let titleLabel = NSTextField(labelWithString: "")
     let statusLabel = NSTextField(labelWithString: "")
@@ -291,6 +308,7 @@ final class TabButton: NSButton {
     var onCancelAllQueued: (() -> Void)?
     var queuedCount = 0
     var queuedRunning = false
+    var widthConstraint: NSLayoutConstraint?
     var onBeginDrag: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onEndDrag: ((NSPoint) -> Void)?
@@ -1929,14 +1947,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var base = "Chat"
         if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             let compact = custom.replacingOccurrences(of: "\n", with: " ")
-            base = compact.count > 16 ? String(compact.prefix(15)) + "…" : compact
+            base = compact.count > 30 ? String(compact.prefix(29)) + "…" : compact
         } else if let first = item.conversation.first(where: {
             $0.0 == "user" && !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) {
             var snippet = first.1.replacingOccurrences(of: "\n", with: " ")
             while snippet.contains("  ") { snippet = snippet.replacingOccurrences(of: "  ", with: " ") }
             snippet = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-            if snippet.count > 10 { snippet = String(snippet.prefix(10)) + "…" }
+            if snippet.count > 22 { snippet = String(snippet.prefix(21)) + "…" }
             if !snippet.isEmpty { base = snippet }
         }
         return base
@@ -1990,7 +2008,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 button.layer?.cornerRadius = 6
                 button.translatesAutoresizingMaskIntoConstraints = false
                 button.heightAnchor.constraint(equalToConstant: 28).isActive = true
-                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
                 button.setContentHuggingPriority(.defaultLow, for: .horizontal)
                 button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 tabStack.addArrangedSubview(button)
@@ -2048,16 +2065,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.tag = idx
             let scope = item.remoteHost.map { "Remote [\($0)]" } ?? "Local"
             button.toolTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
-        }
-        if currentIndex >= 0, currentIndex < existing.count {
-            tabStack.layoutSubtreeIfNeeded()
-            let selected = existing[currentIndex]
-            tabScroll.contentView.scrollToVisible(selected.frame.insetBy(dx: -8, dy: 0))
+            // Width follows the tab's own title (never truncate a normal name); the strip scrolls
+            // once the tabs no longer fit instead of squeezing them.
+            let textW = ceil(tabAttr.size().width)
+            let statusW: CGFloat = status.0.isEmpty ? 0 : 22
+            let desiredW = min(280, max(96, textW + 6 + 8 + 4 + statusW + 4))
+            if let wc = button.widthConstraint {
+                wc.constant = desiredW
+            } else {
+                let wc = button.widthAnchor.constraint(equalToConstant: desiredW)
+                wc.isActive = true
+                button.widthConstraint = wc
+            }
         }
         if existing.count > sessions.count {
             for view in existing[sessions.count...] {
                 tabStack.removeArrangedSubview(view)
                 view.removeFromSuperview()
+            }
+        }
+        if currentIndex >= 0, currentIndex < sessions.count {
+            tabStack.layoutSubtreeIfNeeded()
+            let all = tabStack.arrangedSubviews.compactMap { $0 as? TabButton }
+            if currentIndex < all.count {
+                let selected = all[currentIndex]
+                let rect = selected.convert(selected.bounds, to: tabScroll.contentView).insetBy(dx: -10, dy: 0)
+                tabScroll.contentView.scrollToVisible(rect)
             }
         }
         if addTabButton != nil {
@@ -2091,7 +2124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         for (i, view) in views.enumerated() { view.alphaValue = (i == target ? 0.55 : 1.0) }
         if target < views.count {
             tabStack.layoutSubtreeIfNeeded()
-            tabScroll.contentView.scrollToVisible(views[target].frame.insetBy(dx: -12, dy: 0))
+            let hit = views[target]
+            let rect = hit.convert(hit.bounds, to: tabScroll.contentView).insetBy(dx: -12, dy: 0)
+            tabScroll.contentView.scrollToVisible(rect)
         }
         saveState()
     }
@@ -2594,14 +2629,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabStack = NSStackView()
         tabStack.orientation = .horizontal
         tabStack.alignment = .centerY
-        tabStack.distribution = .fillEqually
+        tabStack.distribution = .fill
         tabStack.spacing = 4
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tabStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // Horizontal scroll so the tab strip works past the old 9-tab cap: tabs keep a minimum
         // width, and the strip scrolls once they no longer fit.
-        tabScroll = NSScrollView()
+        tabScroll = TabScrollView()
         tabScroll.drawsBackground = false
         tabScroll.borderType = .noBorder
         tabScroll.hasVerticalScroller = false
