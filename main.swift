@@ -3432,8 +3432,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let topic = (session.customTitle ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n", with: " ")
-        if let sid = oldSID, !sid.isEmpty, session.remoteHost == nil, loadGatewayConfig() {
-            gatewayRequest(path: "/api/sessions/\(sid)", method: "PATCH", body: ["end_reason": "closed"]) { _ in }
+        if let sid = oldSID, !sid.isEmpty {
+            if let host = session.remoteHost, !host.isEmpty {
+                endRemoteSession(sid: sid, host: host)
+            } else if loadGatewayConfig() {
+                gatewayRequest(path: "/api/sessions/\(sid)", method: "PATCH", body: ["end_reason": "closed"]) { _ in }
+            }
         }
         sessionID = nil
         activeRunID = nil
@@ -3457,6 +3461,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         saveState()
         panel.makeFirstResponder(inputField)
+    }
+
+    /// Ctrl+E on a remote tab: end the session on the remote gateway. The bridge `end` mode
+    /// resumes it for a viewer subscription and sends `session.detach {end_reason}` — the same
+    /// viewer close the TUI's /new uses, which stamps `sessions.end_reason` like the local
+    /// PATCH /api/sessions/<sid> does (that HTTP API is not reachable from another Mac).
+    private func endRemoteSession(sid: String, host: String) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            guard self.ensureRemoteBridge(host: host) else {
+                self.logBridgeError("remote end failed: \(host) \(sid) err=cannot reach host")
+                DispatchQueue.main.async { self.statusLabel.stringValue = "End failed: cannot reach \(host)" }
+                return
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + self.sshOptions + [host, self.remoteBridgeCommand(
+                mode: "end", sid: sid, text: nil, command: nil)]
+            let out = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var parsed: [String: Any]?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if obj["event"] as? String == "end.result" { parsed = obj; break }
+                }
+            } catch {
+                parsed = nil
+            }
+            let ok = (parsed?["ok"] as? Bool) ?? false
+            if ok {
+                let found = (parsed?["found"] as? Bool) ?? true
+                self.logBridgeError("remote end ok: \(host) \(sid) found=\(found)")
+            } else {
+                let err = (parsed?["error"] as? String) ?? "no reply from \(host)"
+                self.logBridgeError("remote end failed: \(host) \(sid) err=\(err)")
+                DispatchQueue.main.async { self.statusLabel.stringValue = "End failed on \(host): \(err)" }
+            }
+        }
     }
 
     // MARK: - Remote (SSH) tabs

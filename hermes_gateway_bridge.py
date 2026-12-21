@@ -640,6 +640,42 @@ async def run_delete(args):
             emit({"event": "local.error", "text": "delete failed: %s" % exc})
 
 
+async def run_end(args):
+    """End the session on the gateway (Ctrl+E on a remote tab): resume to get a viewer
+    subscription, then ``session.detach {end_reason}`` — the viewer close the TUI's /new does.
+    Stamps ``sessions.end_reason`` like the local PATCH /api/sessions/<sid> does."""
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    sid = args.session_id or ""
+    reason = args.end_reason or "closed"
+    result = {"event": "end.result", "ok": False, "session_id": sid, "end_reason": reason}
+    if not sid:
+        result["error"] = "no session id"
+        emit(result)
+        return
+    try:
+        async with connect_gateway() as client:
+            try:
+                snap = await client.rpc("session.resume", session_id=sid, omit_messages=True)
+            except GatewayRPCError as exc:
+                if _is_not_found(exc):
+                    result["ok"] = True
+                    result["found"] = False
+                    emit(result)
+                    return
+                raise
+            sub = snap.get("subscription_id") or ""
+            if not sub:
+                raise RuntimeError("session.resume returned no subscription_id")
+            det = await client.rpc("session.detach", session_id=sid, subscription_id=sub,
+                                   end_reason=reason)
+            result["ok"] = True
+            result["found"] = True
+            result["detached"] = bool(det.get("detached"))
+    except Exception as exc:
+        result["error"] = str(exc)
+    emit(result)
+
+
 async def run_context(args):
     from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
     sid = args.session_id or ""
@@ -658,7 +694,7 @@ async def run_context(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe"])
+    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe", "end"])
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
@@ -668,6 +704,7 @@ def main():
     parser.add_argument("--reattach", action="store_true")
     parser.add_argument("--replay-epoch", default="")
     parser.add_argument("--last-sequence", type=int, default=-1)
+    parser.add_argument("--end-reason", default="closed")
     args = parser.parse_args()
     if args.mode == "run":
         asyncio.run(run_turn(args))
@@ -677,6 +714,8 @@ def main():
         asyncio.run(run_context(args))
     elif args.mode == "probe":
         asyncio.run(run_probe(args))
+    elif args.mode == "end":
+        asyncio.run(run_end(args))
     else:
         asyncio.run(run_delete(args))
 
