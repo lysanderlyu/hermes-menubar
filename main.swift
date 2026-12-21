@@ -2089,34 +2089,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.tag = idx
             let scope = item.remoteHost.map { "Remote [\($0)]" } ?? "Local"
             button.toolTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
-            // Width follows the tab's own title (never truncate a normal name); the strip scrolls
-            // once the tabs no longer fit instead of squeezing them.
-            let textW = ceil(tabAttr.size().width)
-            let statusW: CGFloat = status.0.isEmpty ? 0 : 22
-            // tabTitleLabel is centered, so both sides pay the same margin: leading >= 6 and
-            // trailing <= -8-4-statusW, i.e. button >= textW + 24 + 2*statusW. (The old additive
-            // reserve made the label narrower than its text and the name wrapped/clipped.)
-            let pad = 24 + 2 * statusW
-            let slack: CGFloat = 8   // measurement vs layout slop
-            let desiredW = min(280, max(96, textW + slack + pad))
-            if let wc = button.widthConstraint {
-                wc.constant = desiredW
-            } else {
-                let wc = button.widthAnchor.constraint(equalToConstant: desiredW)
-                wc.isActive = true
-                button.widthConstraint = wc
-            }
-            // Pin the label to its measured text width (plus a little slack: measuring with
-            // NSString.size and then laying out in the field differ by a fraction of a point,
-            // which used to wrap the name and hide the wrapped line).
-            let labelW = min(textW + slack, desiredW - pad)
-            if let tw = button.titleWidthConstraint {
-                tw.constant = labelW
-            } else {
-                let tw = button.titleLabel.widthAnchor.constraint(equalToConstant: labelW)
-                tw.isActive = true
-                button.titleWidthConstraint = tw
-            }
+            // Equal-width tabs (fillEqually): names longer than the shared width ellipsize
+            // via the paragraph style's .byTruncatingTail instead of wrapping or clipping.
         }
         if existing.count > sessions.count {
             for view in existing[sessions.count...] {
@@ -2669,7 +2643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabStack = NSStackView()
         tabStack.orientation = .horizontal
         tabStack.alignment = .centerY
-        tabStack.distribution = .fill
+        tabStack.distribution = .fillEqually
         tabStack.spacing = 4
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -2686,9 +2660,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabScroll.horizontalScrollElasticity = .automatic
         tabScroll.translatesAutoresizingMaskIntoConstraints = false
         tabScroll.documentView = tabStack
-        let tabStretch = tabStack.widthAnchor.constraint(equalTo: tabScroll.contentView.widthAnchor)
-        tabStretch.priority = NSLayoutConstraint.Priority(250)  // fill when few tabs; grow+scroll when many
-        tabStretch.isActive = true
 
         addTabButton = NSButton(title: "+", target: self, action: #selector(showNewTabMenu(_:)))
         addTabButton.isBordered = false
@@ -2819,7 +2790,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             tabStack.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor),
             tabStack.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor),
             tabStack.heightAnchor.constraint(equalTo: tabScroll.heightAnchor),
-            tabStack.widthAnchor.constraint(greaterThanOrEqualTo: tabScroll.contentView.widthAnchor),
+            tabStack.widthAnchor.constraint(equalTo: tabScroll.contentView.widthAnchor),
             addTabButton.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
             addTabButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
 
