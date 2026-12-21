@@ -309,6 +309,7 @@ final class TabButton: NSButton {
     var queuedCount = 0
     var queuedRunning = false
     var widthConstraint: NSLayoutConstraint?
+    var titleWidthConstraint: NSLayoutConstraint?
     var onBeginDrag: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onEndDrag: ((NSPoint) -> Void)?
@@ -2069,13 +2070,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             // once the tabs no longer fit instead of squeezing them.
             let textW = ceil(tabAttr.size().width)
             let statusW: CGFloat = status.0.isEmpty ? 0 : 22
-            let desiredW = min(280, max(96, textW + 6 + 8 + 4 + statusW + 4))
+            // tabTitleLabel is centered, so both sides pay the same margin: leading >= 6 and
+            // trailing <= -8-4-statusW, i.e. button >= textW + 24 + 2*statusW. (The old additive
+            // reserve made the label narrower than its text and the name wrapped/clipped.)
+            let pad = 24 + 2 * statusW
+            let desiredW = min(280, max(96, textW + pad))
             if let wc = button.widthConstraint {
                 wc.constant = desiredW
             } else {
                 let wc = button.widthAnchor.constraint(equalToConstant: desiredW)
                 wc.isActive = true
                 button.widthConstraint = wc
+            }
+            // Pin the label to its measured text width so it can never be squeezed or wrapped.
+            let labelW = min(textW + 1, desiredW - pad)
+            if let tw = button.titleWidthConstraint {
+                tw.constant = labelW
+            } else {
+                let tw = button.titleLabel.widthAnchor.constraint(equalToConstant: labelW)
+                tw.isActive = true
+                button.titleWidthConstraint = tw
             }
         }
         if existing.count > sessions.count {
