@@ -3410,7 +3410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let alert = NSAlert()
         let topic = (session.customTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         alert.messageText = topic.isEmpty ? "End current session?" : "End session “\(topic)”?"
-        alert.informativeText = "History stays in this tab. A fresh session starts with the tab topic as context."
+        alert.informativeText = "History stays in this tab. The next message starts a fresh session with the tab topic as context."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "End Session")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
