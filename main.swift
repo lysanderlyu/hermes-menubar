@@ -828,6 +828,26 @@ final class RemoteHostEditor: NSObject {
     }
 }
 
+/// Multi-line input field. While editing a draft longer than the five-line cap, the shared field
+/// editor grows inside a private NSClipView (`_NSKeyboardFocusClipView`) with no NSScrollView
+/// ancestor, so wheel events fell through to the transcript and the overflow text could not be
+/// scrolled. Scroll that clip view ourselves when the editor is taller than it.
+final class ScrollableInputField: NSTextField {
+    override func scrollWheel(with event: NSEvent) {
+        if let editor = currentEditor() as? NSTextView,
+           let clip = editor.superview as? NSClipView,
+           editor.frame.height > clip.bounds.height + 1 {
+            let maxY = max(0, editor.frame.height - clip.bounds.height)
+            let dy = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 10)
+            let y = min(max(0, clip.bounds.origin.y - dy), maxY)
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+            needsDisplay = true
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 final class ClickableTextView: NSTextView {
     override func copy(_ sender: Any?) {
         super.copy(sender)
@@ -2750,7 +2770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
 
 
-        inputField = NSTextField()
+        inputField = ScrollableInputField()
         inputField.placeholderString = "Message Hermes…"
         inputField.font = NSFont.systemFont(ofSize: fontSize)
         inputField.focusRingType = .none
@@ -3805,11 +3825,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if abs(inputHeight.constant - target) > 0.5 {
             inputHeight.constant = target
         }
-        // Past the five-line cap the box stays put and the field editor scrolls instead.
+        // Past the five-line cap the box stays put and the field editor scrolls instead. The
+        // editor must stay vertically resizable so it grows taller than its private clip view
+        // (_NSKeyboardFocusClipView); the wheel handler in ScrollableInputField scrolls that clip.
         let overflow = needed > maxHeight + 0.5
         if inputField.cell?.isScrollable != overflow {
             inputField.cell?.isScrollable = overflow
-            editor?.isVerticallyResizable = !overflow
+        }
+        if overflow {
+            editor?.isVerticallyResizable = true
+        } else if let clip = editor?.superview as? NSClipView, clip.bounds.origin.y != 0 {
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: 0))  // text fits again: back to the top
         }
         let buttonHeight = min(40, max(28, target - 2))
         if abs(sendButtonHeight.constant - buttonHeight) > 0.5 {
