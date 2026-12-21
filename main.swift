@@ -4997,7 +4997,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private static func topicSeedText(_ topic: String) -> String {
-        "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject."
+        "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject: when the user sends a bare greeting or an ambiguous message, continue that topic instead of asking what to work on."
     }
 
     private func topicInstructions(for item: SessionStore) -> String? {
