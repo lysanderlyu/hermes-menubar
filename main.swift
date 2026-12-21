@@ -1523,6 +1523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private var tabStack: NSStackView!
+    private var tabScroll: NSScrollView!
     private var addTabButton: NSButton!
     private var usageLabel: NSTextField!
     private var tokenStack: NSStackView!
@@ -1989,6 +1990,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 button.layer?.cornerRadius = 6
                 button.translatesAutoresizingMaskIntoConstraints = false
                 button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
                 button.setContentHuggingPriority(.defaultLow, for: .horizontal)
                 button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 tabStack.addArrangedSubview(button)
@@ -2047,6 +2049,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let scope = item.remoteHost.map { "Remote [\($0)]" } ?? "Local"
             button.toolTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
         }
+        if currentIndex >= 0, currentIndex < existing.count {
+            tabStack.layoutSubtreeIfNeeded()
+            let selected = existing[currentIndex]
+            tabScroll.contentView.scrollToVisible(selected.frame.insetBy(dx: -8, dy: 0))
+        }
         if existing.count > sessions.count {
             for view in existing[sessions.count...] {
                 tabStack.removeArrangedSubview(view)
@@ -2054,7 +2061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         if addTabButton != nil {
-            addTabButton.isHidden = sessions.count >= 9
+            addTabButton.isHidden = false
         }
     }
 
@@ -2569,6 +2576,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tabStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Horizontal scroll so the tab strip works past the old 9-tab cap: tabs keep a minimum
+        // width, and the strip scrolls once they no longer fit.
+        tabScroll = NSScrollView()
+        tabScroll.drawsBackground = false
+        tabScroll.borderType = .noBorder
+        tabScroll.hasVerticalScroller = false
+        tabScroll.hasHorizontalScroller = false
+        tabScroll.autohidesScrollers = true
+        tabScroll.verticalScrollElasticity = .none
+        tabScroll.horizontalScrollElasticity = .automatic
+        tabScroll.translatesAutoresizingMaskIntoConstraints = false
+        tabScroll.documentView = tabStack
+        let tabStretch = tabStack.widthAnchor.constraint(equalTo: tabScroll.contentView.widthAnchor)
+        tabStretch.priority = NSLayoutConstraint.Priority(250)  // fill when few tabs; grow+scroll when many
+        tabStretch.isActive = true
 
         addTabButton = NSButton(title: "+", target: self, action: #selector(showNewTabMenu(_:)))
         addTabButton.isBordered = false
@@ -2679,7 +2701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         inputStack.translatesAutoresizingMaskIntoConstraints = false
 
         background.addSubview(usageLabel)
-        background.addSubview(tabStack)
+        background.addSubview(tabScroll)
         background.addSubview(addTabButton)
         background.addSubview(headerStack)
         background.addSubview(scroll)
@@ -2692,14 +2714,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             usageLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             usageLabel.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -14),
             usageLabel.heightAnchor.constraint(equalToConstant: 14),
-            tabStack.topAnchor.constraint(equalTo: background.topAnchor, constant: 34),
-            tabStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            tabStack.trailingAnchor.constraint(equalTo: addTabButton.leadingAnchor, constant: -4),
-            tabStack.heightAnchor.constraint(equalToConstant: 26),
-            addTabButton.centerYAnchor.constraint(equalTo: tabStack.centerYAnchor),
+            tabScroll.topAnchor.constraint(equalTo: background.topAnchor, constant: 34),
+            tabScroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            tabScroll.trailingAnchor.constraint(equalTo: addTabButton.leadingAnchor, constant: -4),
+            tabScroll.heightAnchor.constraint(equalToConstant: 26),
+            tabStack.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor),
+            tabStack.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor),
+            tabStack.heightAnchor.constraint(equalTo: tabScroll.heightAnchor),
+            tabStack.widthAnchor.constraint(greaterThanOrEqualTo: tabScroll.contentView.widthAnchor),
+            addTabButton.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
             addTabButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
 
-            headerStack.topAnchor.constraint(equalTo: tabStack.bottomAnchor, constant: 4),
+            headerStack.topAnchor.constraint(equalTo: tabScroll.bottomAnchor, constant: 4),
             headerStack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             headerStack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
 
@@ -4683,10 +4709,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             // A running tab must not block creating a new one: the run keeps going in
             // the background. Append an empty tab and switch to it the normal way
             // (switchToSession handles finishing the reveal and watchdog handoff).
-            guard sessions.count < 9 else {
-                statusLabel.stringValue = "Maximum 9 chats"
-                return
-            }
             sessions.append(SessionStore(remoteHost: remoteHost))
             switchToSession(sessions.count - 1)
             if let host = remoteHost, !suppressUI { statusLabel.stringValue = "New remote chat · \(host)" }
@@ -4694,10 +4716,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         syncActiveUIState()
         if !conversation.isEmpty || !queuedRequests.isEmpty {
-            if sessions.count >= 9 {
-                statusLabel.stringValue = "Maximum 9 chats"
-                return
-            }
             finishReveal()
             stopWatchdog()
             sessions.append(SessionStore(remoteHost: remoteHost))
