@@ -1018,6 +1018,9 @@ final class SessionStore {
     var customTitle: String?
     var remoteHost: String?
     var pendingSeedContext: String?
+    /// One-shot topic note for the next message of an ongoing session: a tab rename while the
+    /// session already exists prepends `topicInstructions` once (it then lives in the history).
+    var pendingTopicNote: String?
     var unreadDone = false
     var activities: [Int: [ActivityStep]] = [:]
     var activityExpanded: [Int: Bool] = [:]
@@ -1834,6 +1837,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if response == .alertFirstButtonReturn {
                 let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.sessions[index].customTitle = name.isEmpty ? nil : String(name.prefix(40))
+                // An ongoing session already carries its own context, so the new topic is only
+                // sent as a one-shot prefix on the next message (new sessions get the seed instead).
+                if let sid = self.sessions[index].sessionID, !sid.isEmpty,
+                   let note = self.topicInstructions(for: self.sessions[index]) {
+                    self.sessions[index].pendingTopicNote = note
+                } else {
+                    self.sessions[index].pendingTopicNote = nil
+                }
                 self.updateSessionTabs()
                 self.saveState()
             }
@@ -5207,6 +5218,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let topic = raw.replacingOccurrences(of: "\n", with: " ")
                 text = Self.topicSeedText(topic) + "\n\n" + text
             }
+            session.pendingTopicNote = nil
+        } else if let note = session.pendingTopicNote {
+            // Tab renamed mid-conversation: tell the model the new focus once; it stays in history.
+            text = note + "\n\n" + text
+            session.pendingTopicNote = nil
         }
         startNativeBridge(mode: "run", sessionID: sid, text: text, command: nil,
                           inputID: request.requestID, reattach: reattach, autoReconnect: autoReconnect)
