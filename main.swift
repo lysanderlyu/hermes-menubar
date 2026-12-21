@@ -3436,10 +3436,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Cannot end a running session"
             return
         }
+        guard let sidToEnd = sessionID, !sidToEnd.isEmpty else {
+            statusLabel.stringValue = "No session to end"
+            return
+        }
         guard confirmEndSession() else { return }
         finishReveal()
         stopWatchdog()
-        let oldSID = sessionID
+        let oldSID: String? = sidToEnd
         let topic = (session.customTitle ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n", with: " ")
