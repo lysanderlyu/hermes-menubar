@@ -2048,9 +2048,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let tabFont = NSFont.systemFont(ofSize: 12, weight: idx == currentIndex ? .semibold : .regular)
             let tabColor = idx == currentIndex ? NSColor.labelColor : NSColor.secondaryLabelColor
             let tabText = tabTitle(for: item, index: idx)
+            let tabPara = NSMutableParagraphStyle()
+            tabPara.lineBreakMode = .byTruncatingTail   // never wrap onto a hidden second line
             let tabAttr = NSMutableAttributedString(string: tabText, attributes: [
                 .font: tabFont,
                 .foregroundColor: tabColor,
+                .paragraphStyle: tabPara,
             ])
             let scopeIndex = ("\(idx + 1)  " as NSString).length
             if scopeIndex < (tabText as NSString).length {
@@ -2074,7 +2077,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             // trailing <= -8-4-statusW, i.e. button >= textW + 24 + 2*statusW. (The old additive
             // reserve made the label narrower than its text and the name wrapped/clipped.)
             let pad = 24 + 2 * statusW
-            let desiredW = min(280, max(96, textW + pad))
+            let slack: CGFloat = 8   // measurement vs layout slop
+            let desiredW = min(280, max(96, textW + slack + pad))
             if let wc = button.widthConstraint {
                 wc.constant = desiredW
             } else {
@@ -2082,8 +2086,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 wc.isActive = true
                 button.widthConstraint = wc
             }
-            // Pin the label to its measured text width so it can never be squeezed or wrapped.
-            let labelW = min(textW + 1, desiredW - pad)
+            // Pin the label to its measured text width (plus a little slack: measuring with
+            // NSString.size and then laying out in the field differ by a fraction of a point,
+            // which used to wrap the name and hide the wrapped line).
+            let labelW = min(textW + slack, desiredW - pad)
             if let tw = button.titleWidthConstraint {
                 tw.constant = labelW
             } else {
