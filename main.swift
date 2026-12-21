@@ -1277,6 +1277,9 @@ final class SessionStore {
     var nativeBridgeMode = ""
     var nativeBridgeTempFile: URL?
     var silentSlash = false
+    /// Remote-run stall watchdog (half-open ssh tunnel: keepalives answered, no data, ssh never exits).
+    var remoteStallTimer: Timer?
+    var remoteStallProbeAt: Date?
     var pendingApprovals: [[String: Any]] = []
     var pendingClarifies: [[String: Any]] = []
     /// requestID of this tab's queued message whose inject is in flight (bridge answers steer.result).
@@ -5741,6 +5744,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         do {
             try p.run()
+            if let host = targetSession.remoteHost, !host.isEmpty, mode == "run" {
+                startRemoteStallWatch(targetSession, host: host)
+            }
             if promptOverStdin, let h = nativeBridgeInput {
                 let b64 = Data((text ?? "").utf8).base64EncodedString()
                 if let line = ("{\"cmd\":\"prompt\",\"prompt_b64\":\"" + b64 + "\"}\n").data(using: .utf8) {
@@ -5759,6 +5765,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func stopNativeBridge() {
+        session.remoteStallTimer?.invalidate()
+        session.remoteStallTimer = nil
         if let h = nativeBridgeInput {
             try? h.close()
         }
@@ -6837,6 +6845,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func stopWatchdog() {
         watchdogTimer?.invalidate()
         watchdogTimer = nil
+    }
+
+    /// Remote-run stall watchdog. On a half-open tunnel (e.g. frp/TUN) ssh keepalives are answered
+    /// but no data arrives and the ssh process never exits, so the termination-based auto-reconnect
+    /// never fires. After 2 silent minutes with no pending approval/clarify, probe the gateway over a
+    /// fresh ssh; once the gateway is no longer running this turn, terminate the bridge so the normal
+    /// reattach path replays the missed frames (session.events.since / prompt.receipt) and the
+    /// terminal event. Runs per session (`withSession`), so background tabs recover too.
+    private func startRemoteStallWatch(_ target: SessionStore, host: String) {
+        target.remoteStallTimer?.invalidate()
+        target.remoteStallProbeAt = nil
+        let timer = Timer(timeInterval: 20.0, repeats: true) { [weak self, weak target] _ in
+            guard let self, let target else { return }
+            self.withSession(target) { self.checkRemoteStall(target: target, host: host) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        target.remoteStallTimer = timer
+    }
+
+    private func checkRemoteStall(target: SessionStore, host: String) {
+        func stop() {
+            target.remoteStallTimer?.invalidate()
+            target.remoteStallTimer = nil
+        }
+        guard isRunning, !gatewayRunFinished, !session.autoReconnecting,
+              nativeBridgeMode == "run", nativeBridgeProcess != nil else {
+            if !isRunning || nativeBridgeProcess == nil { stop() }
+            return
+        }
+        guard pendingApprovals.isEmpty, pendingClarifies.isEmpty else { return }
+        let idle = Date().timeIntervalSince(lastProcessActivity)
+        guard idle >= 120 else { return }
+        if let last = target.remoteStallProbeAt, Date().timeIntervalSince(last) < 20 { return }
+        target.remoteStallProbeAt = Date()
+        let sid = sessionID ?? ""
+        probeRemoteTurnState(host: host, sid: sid) { [weak self, weak target] result in
+            guard let self, let target else { return }
+            self.withSession(target) {
+                guard self.isRunning, !self.gatewayRunFinished, !self.session.autoReconnecting,
+                      let proc = self.nativeBridgeProcess, proc.isRunning else { return }
+                let ok = (result["ok"] as? Bool) ?? false
+                let running = (result["running"] as? Bool) ?? false
+                if ok && running { return }  // gateway still mid-turn (long tool call): keep waiting
+                let why = ok ? "gateway finished while the bridge stream was silent" : "stall probe failed"
+                let idle = Int(Date().timeIntervalSince(self.lastProcessActivity))
+                self.logBridgeError("remote stall: host=\(host) sid=\(sid) idle=\(idle)s — \(why); terminating bridge to reattach")
+                proc.terminate()
+            }
+        }
+    }
+
+    /// Read-only gateway probe for the stall watchdog; unlike `probeRemoteSession` it runs while
+    /// the tab is sending.
+    private func probeRemoteTurnState(host: String, sid: String, completion: @escaping ([String: Any]) -> Void) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.ensureRemoteBridge(host: host) else {
+                DispatchQueue.main.async { completion(["ok": false, "error": "cannot reach host"]) }
+                return
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            p.arguments = ["-T"] + self.sshOptions + [host, self.remoteBridgeCommand(
+                mode: "probe", sid: sid, text: nil, command: nil)]
+            let out = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var parsed: [String: Any]?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if obj["event"] as? String == "probe.result" { parsed = obj; break }
+                }
+            } catch {
+                parsed = nil
+            }
+            let result = parsed ?? ["ok": false, "error": "no reply"]
+            DispatchQueue.main.async { completion(result) }
+        }
     }
 
     private func checkWatchdog() {
