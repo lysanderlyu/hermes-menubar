@@ -3081,7 +3081,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             clearTranscript()
             return true
         case .closeTab:
-            closeCurrentSession()
+            // Cmd+W on a tab: end the session first (it won't be reused), then close the tab.
+            closeSession(at: currentIndex)
             return true
         case .copyLastReply:
             copyLastReply()
@@ -4843,7 +4844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         guard let sid = sessionID, !sid.isEmpty else {
-            statusLabel.stringValue = "No gateway session to delete"
+            closeCurrentSession()   // tab never had a session: nothing to end
             return
         }
         let target = session
@@ -4873,10 +4874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Ending session…"
             endRemoteSession(sid: id, host: host) { [weak self] ok in
                 guard let self, ok else { return }
-                if let idx = self.sessions.firstIndex(where: { $0 === target }) {
-                    if idx != self.currentIndex { self.switchToSession(idx) }
-                    self.closeCurrentSession()
-                }
+                self.finishEndedTabClose(target)
                 if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {
                     self.statusLabel.stringValue = "Session ended"
                 }
@@ -4892,10 +4890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             guard let self else { return }
             switch result {
             case .success:
-                if let idx = self.sessions.firstIndex(where: { $0 === target }) {
-                    if idx != self.currentIndex { self.switchToSession(idx) }
-                    self.closeCurrentSession()
-                }
+                self.finishEndedTabClose(target)
                 if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {
                     self.statusLabel.stringValue = "Session ended"
                 }
@@ -4903,6 +4898,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.statusLabel.stringValue = "End failed: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// After a tab's session was ended from the UI: close the tab. Closing the last tab
+    /// hides the panel, so clear its session id (next message starts a fresh session with
+    /// the tab topic as context) instead of leaving an ended id attached to the tab.
+    private func finishEndedTabClose(_ target: SessionStore) {
+        guard let idx = sessions.firstIndex(where: { $0 === target }) else { return }
+        if idx != currentIndex { switchToSession(idx) }
+        if sessions.count <= 1 {
+            let topic = (session.customTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            sessionID = nil
+            session.pendingSeedContext = topic.isEmpty ? nil : Self.topicSeedText(topic)
+            session.draft = ""
+            saveState()
+        }
+        closeCurrentSession()
     }
 
     private func closeCurrentSession() {
