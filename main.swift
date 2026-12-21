@@ -3467,12 +3467,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// resumes it for a viewer subscription and sends `session.detach {end_reason}` — the same
     /// viewer close the TUI's /new uses, which stamps `sessions.end_reason` like the local
     /// PATCH /api/sessions/<sid> does (that HTTP API is not reachable from another Mac).
-    private func endRemoteSession(sid: String, host: String) {
+    private func endRemoteSession(sid: String, host: String, completion: ((Bool) -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             guard self.ensureRemoteBridge(host: host) else {
                 self.logBridgeError("remote end failed: \(host) \(sid) err=cannot reach host")
-                DispatchQueue.main.async { self.statusLabel.stringValue = "End failed: cannot reach \(host)" }
+                DispatchQueue.main.async {
+                    self.statusLabel.stringValue = "End failed: cannot reach \(host)"
+                    completion?(false)
+                }
                 return
             }
             let p = Process()
@@ -3507,6 +3510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.logBridgeError("remote end failed: \(host) \(sid) err=\(err)")
                 DispatchQueue.main.async { self.statusLabel.stringValue = "End failed on \(host): \(err)" }
             }
+            DispatchQueue.main.async { completion?(ok) }
         }
     }
 
@@ -4430,6 +4434,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func deleteGatewaySession(id: String, target: SessionStore) {
+        // Remote tab: end it on its own gateway (bridge `end`), then close the tab. The local
+        // PATCH /api/sessions/<id> cannot reach the other Mac's API server.
+        if let host = target.remoteHost, !host.isEmpty {
+            statusLabel.stringValue = "Ending session…"
+            endRemoteSession(sid: id, host: host) { [weak self] ok in
+                guard let self, ok else { return }
+                if let idx = self.sessions.firstIndex(where: { $0 === target }) {
+                    if idx != self.currentIndex { self.switchToSession(idx) }
+                    self.closeCurrentSession()
+                }
+                if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {
+                    self.statusLabel.stringValue = "Session ended"
+                }
+            }
+            return
+        }
         guard loadGatewayConfig() else {
             statusLabel.stringValue = "Gateway config missing"
             return
