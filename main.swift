@@ -2077,8 +2077,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         button.alphaValue = 0.55
     }
 
+    /// Live pre-position preview: while dragging, the tab is reordered into the slot it would be
+    /// dropped in (browser-style), so the final drop just settles the same move. The "held" tab is
+    /// dimmed at its preview slot and scrolled into view.
     private func updateTabDrag(at locationInWindow: NSPoint) {
-        guard dragTabButton != nil, tabStack != nil else { return }
+        guard let from = dragTabIndex, from < sessions.count, dragTabButton != nil,
+              tabStack != nil else { return }
+        let target = tabDropIndex(at: locationInWindow)
+        guard target != from, target >= 0, target < sessions.count else { return }
+        applyTabReorder(from: from, to: target)
+        dragTabIndex = target
+        let views = tabStack.arrangedSubviews
+        for (i, view) in views.enumerated() { view.alphaValue = (i == target ? 0.55 : 1.0) }
+        if target < views.count {
+            tabStack.layoutSubtreeIfNeeded()
+            tabScroll.contentView.scrollToVisible(views[target].frame.insetBy(dx: -12, dy: 0))
+        }
+        saveState()
     }
 
     private func endTabDrag(at locationInWindow: NSPoint) {
@@ -2088,10 +2103,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         dragTabButton?.alphaValue = 1.0
+        for view in tabStack.arrangedSubviews { view.alphaValue = 1.0 }
         dragTabIndex = nil
         dragTabButton = nil
         let target = tabDropIndex(at: locationInWindow)
-        guard target != from else { return }
+        guard target != from, target >= 0, target < sessions.count else { return }
+        applyTabReorder(from: from, to: target)
+        saveState()
+    }
+
+    /// Moves `sessions[from]` to `to`, keeping the active tab active.
+    private func applyTabReorder(from: Int, to target: Int) {
+        guard from >= 0, target >= 0, from != target, from < sessions.count, target < sessions.count else { return }
         let active = currentIndex
         let moved = sessions.remove(at: from)
         sessions.insert(moved, at: target)
@@ -2104,8 +2127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             currentIndex = active
         }
+        updateSessionTabs()
         updateSessionHeader()
-        saveState()
     }
 
     private func tabDropIndex(at locationInWindow: NSPoint) -> Int {
