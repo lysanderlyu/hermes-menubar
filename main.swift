@@ -3450,8 +3450,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         runState = .idle
         session.pendingSeedContext = topic.isEmpty ? nil : Self.topicSeedText(topic)
         let note = topic.isEmpty
-            ? "— Session ended · history kept · new session started —"
-            : "— Session ended · history kept · new session started (topic: \(topic)) —"
+            ? "— Session ended · history kept · new session starts on the next message —"
+            : "— Session ended · history kept · new session starts on the next message (topic: \(topic)) —"
         conversation.append(("event", note))
         renderTranscript()
         requestTranscriptScrollToEnd()
