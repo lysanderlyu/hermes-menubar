@@ -333,7 +333,8 @@ async def _emit_terminal_receipt(client, sid, receipt):
 
 
 async def _drive_turn(client, sid, text, input_id=None, *, reattach=False,
-                      replay_epoch=None, last_sequence=None):
+                      replay_epoch=None, last_sequence=None, attach_only=False,
+                      known_running=False):
     """Submit one turn on *sid* and stream its gateway events until it is terminal.
 
     With ``reattach`` the bridge first asks the gateway for frames after the saved cursor
@@ -370,18 +371,27 @@ async def _drive_turn(client, sid, text, input_id=None, *, reattach=False,
                         replay_terminal = True
                 if replay_terminal:
                     return
-        # ``input_id`` is the admission identity: a retry passes the same id and the gateway
-        # replays the existing admission instead of running the turn a second time.
-        try:
-            receipt = await client.rpc("prompt.submit", session_id=sid,
-                                       input_id=input_id or uuid.uuid4().hex, text=text)
-        except GatewayRPCError as exc:
-            text_err = str(exc).lower()
-            if reattach and ("busy" in text_err or "conflict" in text_err or "inflight" in text_err or "in_flight" in text_err):
-                # The original admission is still running on the remote: just stay attached.
-                receipt = {"status": "started"}
-            else:
-                raise
+        if attach_only:
+            # Attach to a turn HermesBar did not start (e.g. a watch notification woke the
+            # session while no viewer was attached): never submit a prompt. If the gateway is
+            # no longer running it, tell the client there is nothing to attach to.
+            if not known_running:
+                emit({"event": "attach.idle"})
+                return
+            receipt = {"status": "started"}
+        else:
+            # ``input_id`` is the admission identity: a retry passes the same id and the gateway
+            # replays the existing admission instead of running the turn a second time.
+            try:
+                receipt = await client.rpc("prompt.submit", session_id=sid,
+                                           input_id=input_id or uuid.uuid4().hex, text=text)
+            except GatewayRPCError as exc:
+                text_err = str(exc).lower()
+                if reattach and ("busy" in text_err or "conflict" in text_err or "inflight" in text_err or "in_flight" in text_err):
+                    # The original admission is still running on the remote: just stay attached.
+                    receipt = {"status": "started"}
+                else:
+                    raise
         if isinstance(receipt, dict) and receipt.get("status") == "terminal":
             await _emit_terminal_receipt(client, sid, receipt)
             return
@@ -437,6 +447,8 @@ async def run_turn(args):
             reattach=bool(getattr(args, "reattach", False)),
             replay_epoch=(getattr(args, "replay_epoch", "") or "") or None,
             last_sequence=getattr(args, "last_sequence", -1),
+            attach_only=bool(getattr(args, "attach_only", False)),
+            known_running=bool(snap.get("running")) if isinstance(snap, dict) else False,
         )
 
 
@@ -702,6 +714,7 @@ def main():
     parser.add_argument("--input-id", default="")
     parser.add_argument("--prompt-stdin", action="store_true")
     parser.add_argument("--reattach", action="store_true")
+    parser.add_argument("--attach-only", action="store_true")
     parser.add_argument("--replay-epoch", default="")
     parser.add_argument("--last-sequence", type=int, default=-1)
     parser.add_argument("--end-reason", default="closed")

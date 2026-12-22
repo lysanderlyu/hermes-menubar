@@ -1319,6 +1319,10 @@ final class SessionStore {
     /// Remote-run stall watchdog (half-open ssh tunnel: keepalives answered, no data, ssh never exits).
     var remoteStallTimer: Timer?
     var remoteStallProbeAt: Date?
+    /// Local bridge was terminated by the stall watchdog: reconnect (reattach) instead of failing.
+    var localStallReattachPending = false
+    /// This tab's run is an attach-only bridge to a turn HermesBar did not start (watch wake).
+    var externalAttach = false
     var pendingApprovals: [[String: Any]] = []
     var pendingClarifies: [[String: Any]] = []
     /// requestID of this tab's queued message whose inject is in flight (bridge answers steer.result).
@@ -1477,6 +1481,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var needsInitialScrollToBottom = true
     private var pendingScrollRestoreTarget: SessionStore?
     private var watchdogTimer: Timer?
+    private var externalRunPollTimer: Timer?
+    private var externalRunPollIndex = 0
     private var autoApproveCommands = false
     private var useGatewayMode = true
     private var staleSessionTimer: Timer?
@@ -1702,6 +1708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadGatewayConfig()
         loadSlashCommands()
         loadState()
+        startExternalActivityPoll()
         if let saved = UserDefaults.standard.dictionary(forKey: "HermesBarContextTokens") {
             for (k, v) in saved {
                 if let n = v as? NSNumber { contextTokensBySession[k] = n.intValue }
@@ -5391,6 +5398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func startRequest(_ request: PendingRequest, isRetry: Bool = false) {
         finishReveal()
+        session.externalAttach = false
         activeRequest = request
         session.lastRequest = request
         interruptedRequest = false
@@ -5641,6 +5649,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         lastProcessActivity = Date()
         startWatchdog()
         let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
+        if session.externalAttach, let sid, !sid.isEmpty {
+            // Attachment to a turn HermesBar did not start: never submit a prompt.
+            startNativeBridge(mode: "run", sessionID: sid, text: "", command: nil,
+                              inputID: nil, reattach: true, autoReconnect: autoReconnect, attachOnly: true)
+            return
+        }
         var text = request.query
         if sid == nil {
             if let seed = session.pendingSeedContext {
@@ -5662,7 +5676,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func startNativeBridge(mode: String, sessionID sid: String?, text: String?, command: String?,
-                                   inputID: String? = nil, reattach: Bool = false, autoReconnect: Bool = false) {
+                                   inputID: String? = nil, reattach: Bool = false, autoReconnect: Bool = false,
+                                   attachOnly: Bool = false) {
         stopNativeBridge()
         nativeBridgeBuffer = ""
         nativeBridgeErrorText = ""
@@ -5713,6 +5728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                         args += ["--last-sequence", String(seq)]
                     }
                 }
+                if attachOnly { args += ["--attach-only"] }
                 args += ["--input-file", tmp.path]
             } else {
                 args += ["--command", command ?? ""]
@@ -5834,6 +5850,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                 ? "bridge ended without a terminal event"
                                 : (errText.isEmpty ? "ssh exited \(proc.terminationStatus)" : String(errText.suffix(160)))
                             self.startAutoReconnect(reason: reason)
+                        } else if self.session.localStallReattachPending {
+                            // Local bridge was killed by the stall watchdog while the gateway turn kept
+                            // running (or had already finished): reattach to replay the missed frames.
+                            self.session.localStallReattachPending = false
+                            self.startAutoReconnect(reason: "local stall watchdog: bridge stream silent")
                         } else if proc.terminationStatus != 0 && self.assistantText.isEmpty {
                             let msg = errText.isEmpty ? "gateway bridge exited (\(proc.terminationStatus))" : String(errText.suffix(200))
                             self.markRemoteOffline()
@@ -5848,8 +5869,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         do {
             try p.run()
-            if let host = targetSession.remoteHost, !host.isEmpty, mode == "run" {
-                startRemoteStallWatch(targetSession, host: host)
+            if mode == "run" {
+                if let host = targetSession.remoteHost, !host.isEmpty {
+                    startRemoteStallWatch(targetSession, host: host)
+                } else {
+                    startLocalStallWatch(targetSession)
+                }
             }
             if promptOverStdin, let h = nativeBridgeInput {
                 let b64 = Data((text ?? "").utf8).base64EncodedString()
@@ -6175,6 +6200,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             finishGatewayRun(status: .failed, message: "Error: \(err)")
         case "run.cancelled", "run.interrupted":
             finishGatewayRun(status: .stopped, message: "Interrupted")
+        case "attach.idle":
+            // External-run attach raced with the turn ending: drop the placeholder bubble quietly.
+            if let idx = activeAssistantIndex, idx < conversation.count,
+               conversation[idx].0 == "assistant",
+               conversation[idx].1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                conversation.remove(at: idx)
+                session.messageTimes.removeValue(forKey: idx)
+                session.activities.removeValue(forKey: idx)
+                session.responseStartedAt.removeValue(forKey: idx)
+                session.responseDurations.removeValue(forKey: idx)
+                activeAssistantIndex = nil
+                renderTranscript()
+            }
+            finishGatewayRun(status: .done, message: "Done")
         default:
             break
         }
@@ -6410,6 +6449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         session.unreadDone = suppressUI || (panel?.isVisible != true) || !NSApp.isActive
         activeAssistantIndex = nil
         activeRequest = nil
+        session.externalAttach = false
         interruptedRequest = false
         if revealTimer != nil { finishReveal() }
         activityRenderTimer?.invalidate()
@@ -6446,7 +6486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let target = session
         withSession(target) {
             guard isRunning, !gatewayRunFinished, !interruptedRequest else { return }
-            guard let host = session.remoteHost, !host.isEmpty else { return }
+            let host = (session.remoteHost?.isEmpty == false) ? session.remoteHost! : "gateway"
             if session.autoReconnectAttempt >= session.autoReconnectMax {
                 let msg = "Error: connection to \(host) lost (\(session.autoReconnectMax) reconnect attempts failed)"
                 logBridgeError("auto-reconnect giving up host=\(host): \(reason)")
@@ -7034,6 +7074,160 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let result = parsed ?? ["ok": false, "error": "no reply"]
             DispatchQueue.main.async { completion(result) }
         }
+    }
+
+    /// Local twin of the remote stall watchdog: a local bridge whose event stream goes silent
+    /// while the turn is still live (gateway ran the turn server-side) is terminated so the
+    /// normal auto-reconnect path reattaches with `--reattach` and replays missed frames.
+    private func startLocalStallWatch(_ target: SessionStore) {
+        target.remoteStallTimer?.invalidate()
+        target.remoteStallProbeAt = nil
+        let timer = Timer(timeInterval: 20.0, repeats: true) { [weak self, weak target] _ in
+            guard let self, let target else { return }
+            self.withSession(target) { self.checkLocalStall(target: target) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        target.remoteStallTimer = timer
+    }
+
+    private func checkLocalStall(target: SessionStore) {
+        func stop() {
+            target.remoteStallTimer?.invalidate()
+            target.remoteStallTimer = nil
+        }
+        guard isRunning, !gatewayRunFinished, !session.autoReconnecting,
+              nativeBridgeMode == "run", let proc = nativeBridgeProcess, proc.isRunning else {
+            if !isRunning || nativeBridgeProcess == nil { stop() }
+            return
+        }
+        guard pendingApprovals.isEmpty, pendingClarifies.isEmpty else { return }
+        let idle = Date().timeIntervalSince(lastProcessActivity)
+        guard idle >= 120 else { return }
+        if let last = target.remoteStallProbeAt, Date().timeIntervalSince(last) < 20 { return }
+        target.remoteStallProbeAt = Date()
+        guard let sid = sessionID, !sid.isEmpty else { return }
+        probeLocalTurnState(sid: sid) { [weak self, weak target] result in
+            guard let self, let target else { return }
+            self.withSession(target) {
+                guard self.isRunning, !self.gatewayRunFinished, !self.session.autoReconnecting,
+                      let proc = self.nativeBridgeProcess, proc.isRunning else { return }
+                let ok = (result["ok"] as? Bool) ?? false
+                let running = (result["running"] as? Bool) ?? false
+                if ok && running { return }
+                let why = ok ? "gateway finished while the bridge stream was silent" : "stall probe failed"
+                let idle = Int(Date().timeIntervalSince(self.lastProcessActivity))
+                self.logBridgeError("local stall: sid=\(sid) idle=\(idle)s — \(why); terminating bridge to reattach")
+                self.session.localStallReattachPending = true
+                proc.terminate()
+            }
+        }
+    }
+
+    /// Read-only local gateway probe (`hermes_gateway_bridge.py probe`): reports whether the
+    /// session is running on the gateway side.
+    private func probeLocalTurnState(sid: String, completion: @escaping ([String: Any]) -> Void) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: self.hermesPythonPath)
+            p.arguments = [self.gatewayBridgeScriptPath, "probe", "--session-id", sid]
+            var env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"
+            if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+                env["HERMES_HOME"] = "\(home)/.hermes"
+            }
+            p.environment = env
+            let out = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var parsed: [String: Any]?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if obj["event"] as? String == "probe.result" { parsed = obj; break }
+                }
+            } catch {
+                parsed = nil
+            }
+            let result = parsed ?? ["ok": false, "error": "no reply"]
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    /// Idle local tabs can be woken by gateway-side events (e.g. a watch-pattern notification
+    /// injects a message and runs a turn) with no HermesBar bridge attached. Probe one local tab
+    /// per tick round-robin; if the gateway reports a running turn and the tab is idle locally,
+    /// attach a read-only bridge so the tab streams it instead of looking frozen.
+    private func startExternalActivityPoll() {
+        externalRunPollTimer?.invalidate()
+        let timer = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
+            self?.pollExternalActivity()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        externalRunPollTimer = timer
+    }
+
+    private func pollExternalActivity() {
+        let localTabs = sessions.filter {
+            ($0.remoteHost ?? "").isEmpty && ($0.sessionID ?? "").hasPrefix("local-")
+        }
+        guard !localTabs.isEmpty else { return }
+        externalRunPollIndex = (externalRunPollIndex + 1) % localTabs.count
+        let target = localTabs[externalRunPollIndex]
+        guard let sid = target.sessionID, !sid.isEmpty else { return }
+        guard !target.isRunning, target.nativeBridgeProcess == nil, !target.autoReconnecting else { return }
+        probeLocalTurnState(sid: sid) { [weak self, weak target] result in
+            guard let self, let target else { return }
+            guard (result["ok"] as? Bool) == true, (result["running"] as? Bool) == true else { return }
+            self.withSession(target) {
+                guard self.sessionID == sid, !self.isRunning,
+                      self.nativeBridgeProcess == nil, !self.session.autoReconnecting else { return }
+                self.attachExternalRun(sid: sid)
+            }
+        }
+    }
+
+    private func attachExternalRun(sid: String) {
+        finishReveal()
+        logBridgeError("external run detected sid=\(sid) — attaching bridge")
+        session.externalAttach = true
+        let request = PendingRequest(query: "", userVisible: "")
+        activeRequest = request
+        interruptedRequest = false
+        assistantText = ""
+        visibleAssistantText = ""
+        conversation.append(("assistant", ""))
+        activeAssistantIndex = conversation.count - 1
+        if let idx = activeAssistantIndex {
+            session.messageTimes[idx] = Date()
+            session.activities[idx] = []
+            session.activityExpanded.removeValue(forKey: idx)
+            session.responseStartedAt[idx] = Date()
+            session.responseDurations.removeValue(forKey: idx)
+            removeCachedMessage(idx)
+        }
+        renderTranscript()
+        requestTranscriptScrollToEnd()
+        setRunning(true)
+        runState = .running
+        updateSessionTabs()
+        refreshTabsSoon()
+        scheduleStateSave()
+        if !suppressUI { statusLabel.stringValue = "Attaching to running turn…" }
+        gatewayRunFinished = false
+        activeRunID = "local-gateway"
+        lastProcessActivity = Date()
+        startWatchdog()
+        startNativeBridge(mode: "run", sessionID: sid, text: "", command: nil,
+                          inputID: nil, reattach: true, autoReconnect: false, attachOnly: true)
     }
 
     private func checkWatchdog() {
