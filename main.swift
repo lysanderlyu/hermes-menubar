@@ -10299,11 +10299,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                      "sh", "bash", "zsh", "fish", "mk", "makefile", "cmake", "gradle",
                                      "json", "yaml", "yml", "toml", "ini", "conf", "cfg", "xml", "html", "htm",
                                      "css", "scss", "less", "sql", "proto", "dts", "dtsi", "gitignore",
-                                     "env", "properties", "txt", "md", "markdown", "rst", "tex", "log", "diff", "patch"]
+                                     "env", "properties", "txt", "md", "markdown", "rst", "tex", "log", "diff", "patch",
+                                     "lua", "vim", "el", "clj", "cljs", "ex", "exs", "erl", "hrl", "fs", "fsx",
+                                     "cs", "php", "r", "jl", "dart", "groovy", "vue", "svelte", "astro", "tf",
+                                     "hcl", "nix", "csproj", "sln", "lock", "service", "desktop", "rules", "bb",
+                                     "bbappend", "conf", "cfg", "dts", "pem", "crt", "yaml", "jsonc", "json5"]
         if codeExts.contains(ext) { return true }
         if url.lastPathComponent.lowercased() == "makefile" || url.lastPathComponent.lowercased() == "dockerfile" { return true }
         if let type = UTType(filenameExtension: ext) {
             if type.conforms(to: .sourceCode) || type.conforms(to: .text) || type.conforms(to: .plainText) { return true }
+        }
+        // Unknown extensions (e.g. .lua has no macOS UTType): sniff the content. A readable
+        // UTF-8/Latin-1 file with no NUL bytes opens in nvim; binaries fall back to NSWorkspace.
+        if FileManager.default.fileExists(atPath: path) {
+            if let fh = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) {
+                let data = (try? fh.read(upToCount: 4096)) ?? Data()
+                try? fh.close()
+                if data.isEmpty { return true }
+                if !data.contains(0) && (String(data: data, encoding: .utf8) != nil
+                    || String(data: data, encoding: .isoLatin1) != nil) { return true }
+            }
         }
         return false
     }
