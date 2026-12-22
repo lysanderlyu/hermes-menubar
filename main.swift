@@ -3798,6 +3798,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateInputHeight() {
         guard inputHeight != nil, inputField != nil else { return }
+        // Setting NSTextFieldCell.isScrollable = true (the past-5-lines overflow mode) also
+        // clears `wraps`, and isScrollable = false does not put it back. Left false, the next
+        // field-editor session lays the whole draft out on one clipped line (no wrap). Repair
+        // it and restart the live editing session so the current text re-wraps before measuring.
+        if inputField.cell?.isScrollable == false, inputField.cell?.wraps == false {
+            inputField.cell?.wraps = true
+            if let live = inputField.currentEditor() as? NSTextView, !live.hasMarkedText() {
+                let sel = live.selectedRange()
+                panel.makeFirstResponder(nil)
+                panel.makeFirstResponder(inputField)
+                (inputField.currentEditor() as? NSTextView)?.setSelectedRange(sel)
+            }
+        }
         let editor = inputField.currentEditor() as? NSTextView
         let font = (editor?.typingAttributes[.font] as? NSFont) ?? inputField.font ?? NSFont.systemFont(ofSize: fontSize)
         let lineHeight = ceil(("Ag" as NSString).size(withAttributes: [.font: font]).height)
@@ -3829,8 +3842,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         // editor must stay vertically resizable so it grows taller than its private clip view
         // (_NSKeyboardFocusClipView); the wheel handler in ScrollableInputField scrolls that clip.
         let overflow = needed > maxHeight + 0.5
-        if inputField.cell?.isScrollable != overflow {
-            inputField.cell?.isScrollable = overflow
+        if overflow {
+            if inputField.cell?.isScrollable != true {
+                inputField.cell?.isScrollable = true
+            }
+        } else if inputField.cell?.isScrollable != false || inputField.cell?.wraps != true {
+            inputField.cell?.isScrollable = false
+            inputField.cell?.wraps = true
         }
         if overflow {
             editor?.isVerticallyResizable = true
