@@ -10403,7 +10403,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             if let remoteHost = remoteHost, let remoteCmd = remoteCmd {
                 p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", NSHomeDirectory(), "-e", "/usr/bin/ssh", "-t"] + sshOptions + [remoteHost, remoteCmd]
             } else {
-                p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", targetDir, "-e", "nvim", path]
+                // Launch nvim through a login+interactive zsh: `open -na kitty` starts from the
+                // LaunchServices GUI environment, which lacks ~/.zprofile PATH entries (homebrew
+                // plantuml, ~/bin, pyenv, ...) and ~/.zshrc exports that a normal kitty window has.
+                p.arguments = ["-na", kitty, "--args", "--position=286x217", "--directory", targetDir,
+                               "-e", "/bin/zsh", "-lic", "exec nvim " + shellQuoted(path)]
             }
             try? p.run()
             return
