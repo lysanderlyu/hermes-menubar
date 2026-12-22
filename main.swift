@@ -854,6 +854,25 @@ final class ClickableTextView: NSTextView {
         markInternalPasteboardWrite()
     }
 
+    /// Dragging to the end of a wrapped paragraph pulls its paragraph terminator into the
+    /// selection; AppKit then paints the newline as a full-width band past the bubble edge.
+    /// Drop trailing newlines from mouse selections so the highlight stops at the text
+    /// (and copied text has no stray trailing blank line).
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        let r = selectedRange()
+        guard r.length > 0 else { return }
+        let ns = string as NSString
+        var len = r.length
+        while len > 0 {
+            let ch = ns.character(at: r.location + len - 1)
+            if ch == 10 || ch == 0x2028 || ch == 0x2029 { len -= 1 } else { break }
+        }
+        if len > 0 && len != r.length {
+            setSelectedRange(NSRange(location: r.location, length: len))
+        }
+    }
+
     private var bubbles: [ChatBubbleRange] = []
     private var contentBlocks: [ContentBlockRange] = []
     private var codeBlocks: [CodeBlockRange] = []
