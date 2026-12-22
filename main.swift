@@ -516,7 +516,7 @@ struct KeyCombo: Equatable {
         case "right": return "→"
         case "up": return "↑"
         case "down": return "↓"
-        case digitKey: return "1…9"
+        case digitKey: return "1…9/0"
         default: return key.count == 1 ? key.uppercased() : key.capitalized
         }
     }
@@ -579,8 +579,8 @@ enum ShortcutAction: String, CaseIterable {
         case .prevTabControlTab: return "Previous Tab (Control-Shift-Tab)"
         case .nextTabControlArrow: return "Next Tab (Control-Shift-Right)"
         case .prevTabControlArrow: return "Previous Tab (Control-Shift-Left)"
-        case .tabCommandDigits: return "Switch to Tab 1–9 (Command digits)"
-        case .tabControlDigits: return "Switch to Tab 1–9 (Control digits)"
+        case .tabCommandDigits: return "Switch to Tab 1–9, 0=10 (Command digits)"
+        case .tabControlDigits: return "Switch to Tab 1–9, 0=10 (Control digits)"
         case .scrollUpHalf: return "Scroll Up Half Page"
         case .scrollDownHalf: return "Scroll Down Half Page"
         case .scrollUpLine: return "Scroll Up One Line"
@@ -3066,8 +3066,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return true
         case .tabCommandDigits, .tabControlDigits:
             guard let key = KeyCombo(event: event)?.key, let ch = key.first,
-                  let number = ch.wholeNumberValue, number >= 1, number <= 9,
-                  number - 1 < sessions.count else { return false }
+                  let digit = ch.wholeNumberValue, digit >= 0, digit <= 9 else { return false }
+            // Digits 1–9 pick tabs 1–9; 0 picks the 10th tab.
+            let number = digit == 0 ? 10 : digit
+            guard number - 1 < sessions.count else { return false }
             switchToSession(number - 1)
             return true
         case .scrollUpHalf, .scrollDownHalf, .scrollUpLine, .scrollDownLine:
