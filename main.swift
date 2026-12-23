@@ -1217,6 +1217,14 @@ final class ClickableTextView: NSTextView {
             quoteItem.representedObject = bubble.messageIndex
             extra.append(quoteItem)
         }
+        if let bubble = bubble(at: event), bubble.isUser, bubble.messageIndex >= 0,
+           let d = delegate as? AppDelegate, d.isQueuedMessage(at: bubble.messageIndex) {
+            let withdrawItem = NSMenuItem(title: "Withdraw Queued Message",
+                                          action: #selector(withdrawQueuedBubble(_:)), keyEquivalent: "")
+            withdrawItem.target = self
+            withdrawItem.representedObject = bubble.messageIndex
+            extra.append(withdrawItem)
+        }
         if let url = fileURL(at: event) {
             let info = (delegate as? AppDelegate)?.linkTargetInfo(url)
             let isRemote = info?.isRemote ?? false
@@ -1263,6 +1271,12 @@ final class ClickableTextView: NSTextView {
         guard let idx = sender.representedObject as? Int,
               let d = delegate as? AppDelegate else { return }
         d.quoteMessage(at: idx)
+    }
+
+    @objc private func withdrawQueuedBubble(_ sender: NSMenuItem) {
+        guard let idx = sender.representedObject as? Int,
+              let d = delegate as? AppDelegate else { return }
+        d.withdrawQueuedMessage(at: idx)
     }
 
     @objc private func copyAbsolutePath(_ sender: NSMenuItem) {
@@ -3261,6 +3275,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         refreshTabsSoon()
         saveState()
         renderTranscript()
+    }
+
+    /// Conversation indices of the still-queued user bubbles, oldest first. Queued messages are
+    /// appended as "user" rows at the tail while the running reply's bubble sits before them.
+    private func queuedConversationIndices() -> [Int] {
+        var indices: [Int] = []
+        var i = conversation.count - 1
+        while i >= 0, indices.count < queuedRequests.count, conversation[i].0 == "user" {
+            indices.append(i)
+            i -= 1
+        }
+        return indices.reversed()
+    }
+
+    func isQueuedMessage(at index: Int) -> Bool {
+        queuedConversationIndices().contains(index)
+    }
+
+    /// Right-click withdraw of one queued message: drop it from the queue and the transcript,
+    /// shift the per-index side tables, and hand the text back to the composer when it's empty.
+    func withdrawQueuedMessage(at index: Int) {
+        let indices = queuedConversationIndices()
+        guard let pos = indices.firstIndex(of: index), pos < queuedRequests.count else { return }
+        let request = queuedRequests.remove(at: pos)
+        conversation.remove(at: index)
+        session.messageAttachments = shiftIndices(session.messageAttachments, removing: index)
+        session.removeMessageTime(at: index)
+        session.activities = shiftIndices(session.activities, removing: index)
+        session.responseStartedAt = shiftIndices(session.responseStartedAt, removing: index)
+        session.responseDurations = shiftIndices(session.responseDurations, removing: index)
+        if let a = activeAssistantIndex, a > index { activeAssistantIndex = a - 1 }
+        var restored = false
+        if request.attachmentPaths.isEmpty,
+           inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            inputField.stringValue = request.userVisible
+            session.draft = request.userVisible
+            updateInputHeight()
+            restored = true
+        }
+        updateQueueStatus()
+        if !suppressUI {
+            statusLabel.stringValue = restored ? "Withdrew queued message — back in the composer"
+                                               : "Withdrew queued message"
+        }
+        refreshTabsSoon()
+        saveState()
+        renderTranscript()
+    }
+
+    private func shiftIndices<T>(_ dict: [Int: T], removing idx: Int) -> [Int: T] {
+        var out: [Int: T] = [:]
+        for (key, value) in dict where key != idx {
+            out[key > idx ? key - 1 : key] = value
+        }
+        return out
     }
 
     /// Join the newest queued message to the running turn (gateway session.redirect: aborts only the
