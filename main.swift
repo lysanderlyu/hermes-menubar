@@ -5739,7 +5739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         setRunning(true)
         runState = .running
         gatewayRunFinished = false
-        activeRunID = "local-slash"
+        activeRunID = "local-slash-" + UUID().uuidString
         lastProcessActivity = Date()
         startWatchdog()
         updateUnreadBadge()
@@ -5753,7 +5753,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func startNativeGatewayRun(_ request: PendingRequest, reattach: Bool = false, autoReconnect: Bool = false) {
         gatewayRunFinished = false
-        activeRunID = "local-gateway"
+        // Unique per run: interruptCurrentRequest's 4 s fallback timer compares activeRunID to the
+        // id captured at interrupt time; a constant id made it fire on the NEXT run started within
+        // those 4 s and finish that new reply as "(interrupted)".
+        activeRunID = "local-gateway-" + request.requestID
         lastProcessActivity = Date()
         startWatchdog()
         let sid = (sessionID?.hasPrefix("local-") == true) ? sessionID : nil
@@ -7331,7 +7334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         scheduleStateSave()
         if !suppressUI { statusLabel.stringValue = "Attaching to running turn…" }
         gatewayRunFinished = false
-        activeRunID = "local-gateway"
+        activeRunID = "local-attach-" + UUID().uuidString
         lastProcessActivity = Date()
         startWatchdog()
         startNativeBridge(mode: "run", sessionID: sid, text: "", command: nil,
