@@ -1396,6 +1396,8 @@ final class SessionStore {
     var messageTimes: [Int: Date] = [:]
     var scrollOffset: CGFloat?
     var scrollAtBottom = true
+    /// Explicit window start after the user clicks "show earlier"; nil = automatic tail window.
+    var transcriptRenderFloor: Int?
     var messageRenderCache: [Int: MessageRenderCacheEntry] = [:]
     var messageRenderCacheWeights: [Int: Int] = [:]
     var lastImageRenderPlan: [Int: Int] = [:]
@@ -1510,6 +1512,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var resizeRenderTimer: Timer?
     private var fontRenderTimer: Timer?
     private var transcriptStaleWhileHidden = false
+    /// Conversation index where the last full transcript render started (for "show earlier" paging).
+    private var transcriptRenderedStart = 0
     private var scrollTargetY: CGFloat = 0
     private var needsInitialScrollToBottom = true
     private var pendingScrollRestoreTarget: SessionStore?
@@ -3558,7 +3562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
             }
-            if self.transcriptStaleWhileHidden {
+            if self.transcriptStaleWhileHidden || (self.transcript.string.isEmpty && !self.conversation.isEmpty) {
                 self.renderTranscript()
             }
             self.scrollTranscriptToBottomIfNeeded()
@@ -9212,8 +9216,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func transcriptWindowStart() -> Int {
+        let total = conversation.count
+        guard total > 0 else { return 0 }
+        var start = total
+        var chars = 0
+        let maxEntries = 120
+        let maxChars = 90_000
+        while start > 0, total - start < maxEntries {
+            let len = conversation[start - 1].1.utf16.count
+            if total - start > 0, chars + len > maxChars { break }
+            chars += len
+            start -= 1
+        }
+        if let floor = session.transcriptRenderFloor {
+            start = max(0, min(start, floor))
+        }
+        return start
+    }
+
     private func renderTranscript() {
         guard !suppressUI else { return }
+        // Laying out TextKit while the panel has no real width (hidden tab/panel) can
+        // degenerate into one glyph per line; defer until showPanel().
+        if panel?.isVisible != true {
+            transcriptStaleWhileHidden = true
+            return
+        }
         fontRenderTimer?.invalidate()
         fontRenderTimer = nil
         transcriptStaleWhileHidden = false
@@ -9238,13 +9267,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let usableWidth = max(220, containerWidth - padding * 2)
         let maxBubbleWidth = max(180, min(usableWidth - 12, usableWidth * 0.78))
         let edge: CGFloat = 6
+        let windowStart = transcriptWindowStart()
+        transcriptRenderedStart = windowStart
         if conversation.isEmpty {
             out.append(NSAttributedString(string: "Type a message to start.", attributes: [
                 .font: bodyFont,
                 .foregroundColor: NSColor.secondaryLabelColor
             ]))
         } else {
-            for (index, item) in conversation.enumerated() {
+            if windowStart > 0 {
+                let p = NSMutableParagraphStyle()
+                p.alignment = .center
+                p.paragraphSpacing = 8
+                let link = URL(string: "hermesbar-earlier://show")!
+                out.append(NSAttributedString(string: "… \(windowStart) 条更早消息已折叠 · 点击展开\n\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: max(11, fontSize - 1)),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .link: link,
+                    .paragraphStyle: p
+                ]))
+            }
+            for (index, item) in conversation.enumerated() where index >= windowStart {
                 let role = item.0
                 let text = item.1
                 if role == "event" {
@@ -10588,6 +10631,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if url.scheme?.lowercased() == "hermesbar-retry" {
             retryLastRequest()
+            return true
+        }
+        if url.scheme?.lowercased() == "hermesbar-earlier" {
+            guard transcriptRenderedStart > 0 else { return true }
+            let oldY = transcriptScroll?.contentView.bounds.origin.y ?? 0
+            let oldHeight = transcript.frame.height
+            session.transcriptRenderFloor = max(0, transcriptRenderedStart - 80)
+            renderTranscript()
+            if let scroll = transcriptScroll {
+                let clip = scroll.contentView
+                let maxY = max(0, transcript.frame.height - clip.bounds.height)
+                let y = min(max(0, oldY + (transcript.frame.height - oldHeight)), maxY)
+                scrollTargetY = y
+                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
             return true
         }
         if url.isFileURL {
