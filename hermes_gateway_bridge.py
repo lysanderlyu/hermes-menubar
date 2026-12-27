@@ -114,6 +114,8 @@ def _translate_event(ev_type, payload, sid):
         })
     elif ev_type == "clarify.settled":
         out.append({"event": "clarify.settled", "prompt_id": payload.get("prompt_id")})
+    elif ev_type == "approval.settled":
+        out.append({"event": "approval.settled", "prompt_id": payload.get("prompt_id")})
     elif ev_type == "message.complete":
         text = payload.get("text")
         if not isinstance(text, str):

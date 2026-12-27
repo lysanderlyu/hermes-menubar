@@ -1593,6 +1593,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var activeApprovalButtons: [NSButton] = []
     private var activeApprovalChoices: [String] = []
     private var approvalModalChoice: String?
+    /// prompt_id the active approval alert shows (a matching `approval.settled` from another
+    /// viewer's answer dismisses it instead of leaving a stale dialog).
+    private var activeApprovalRequestID: String?
     private var approvalPreviousApp: NSRunningApplication?
     private var closingApproval = false
     private let localImageCache: NSCache<NSString, NSImage> = {
@@ -6712,6 +6715,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             refreshTabsSoon()
             updateUnreadBadge()
+        case "approval.settled":
+            // Answered (or timed out) on another surface: the gateway settles the prompt for
+            // every viewer — drop it here and dismiss the alert if it is the one on screen.
+            let settledID = (event["prompt_id"] as? String) ?? (event["request_id"] as? String) ?? ""
+            let before = pendingApprovals.count
+            pendingApprovals.removeAll { pendingRequestID($0) == settledID }
+            if activeApprovalRequestID == settledID, let alert = activeApprovalAlert {
+                activeApprovalAlert = nil
+                activeApprovalButtons = []
+                activeApprovalChoices = []
+                activeApprovalRequestID = nil
+                approvalModalChoice = nil
+                closingApproval = true
+                let window = alert.window
+                if let parent = window.sheetParent {
+                    parent.endSheet(window)
+                } else {
+                    NSApp.stopModal()
+                    window.orderOut(nil)
+                }
+                closingApproval = false
+            }
+            if pendingApprovals.count != before || !suppressUI {
+                if !suppressUI {
+                    if let idx = activeAssistantIndex { removeCachedMessage(idx) }
+                    renderTranscript()
+                }
+                showNextApproval()
+            }
+            refreshTabsSoon()
+            updateUnreadBadge()
         case "approval.responded":
             if !suppressUI { statusLabel.stringValue = "Replying…" }
         case "steer.result":
@@ -7210,6 +7244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeApprovalAlert = alert
         activeApprovalButtons = buttons
         activeApprovalChoices = choices
+        activeApprovalRequestID = requestID ?? ""
         approvalModalChoice = nil
 
         let finish: (String) -> Void = { [weak self] choice in
@@ -7217,6 +7252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             self.activeApprovalAlert = nil
             self.activeApprovalButtons = []
             self.activeApprovalChoices = []
+            self.activeApprovalRequestID = nil
             self.sendApprovalResponse(runID: runID, requestID: requestID, generation: generation, choice: choice)
             self.withSession(approvalSession) {
                 // The event stays in pendingApprovals while the alert is up so the badge and
@@ -7299,6 +7335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         activeApprovalAlert = nil
         activeApprovalButtons = []
         activeApprovalChoices = []
+        activeApprovalRequestID = nil
         approvalModalChoice = nil
         closingApproval = true
         let window = alert.window
