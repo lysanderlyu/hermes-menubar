@@ -2194,7 +2194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             button.statusLabel.textColor = status.1
             button.tag = idx
             let scope = item.remoteHost.map { "Remote [\($0)]" } ?? "Local"
-            button.toolTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
+            var tabTip = scope + " · " + (item.customTitle == nil ? "Chat \(idx + 1)" : "Custom tab")
+            if let title = item.customTitle, !title.isEmpty { tabTip += " · \(title)" }
+            tabTip += "\nSession: " + ((item.sessionID?.isEmpty == false) ? item.sessionID! : "—")
+            button.toolTip = tabTip
             // Equal-width tabs (fillEqually): names longer than the shared width ellipsize
             // via the paragraph style's .byTruncatingTail instead of wrapping or clipping.
         }
