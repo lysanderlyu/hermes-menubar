@@ -704,9 +704,94 @@ async def run_context(args):
             emit({"event": "context.error", "error": str(exc)})
 
 
+def _hermesbar_state_path():
+    override = os.environ.get("HERMESBAR_STATE_PATH")
+    if override:
+        return override
+    return os.path.join(os.path.expanduser("~"), "Library", "Application Support",
+                        "HermesBar", "state.json")
+
+
+def run_tabs(args):
+    """Same-title continuation lookup: the HermesBar running on THIS host keeps a tab's
+    `customTitle` → `sessionID` map in its state.json. Remote tabs are skipped (that session
+    lives on another host, not this one)."""
+    result = {"event": "tabs.list", "ok": True, "tabs": []}
+    path = _hermesbar_state_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        result["note"] = "no HermesBar state on this host"
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = str(exc)
+    else:
+        for item in (state.get("sessions") or []):
+            if item.get("remoteHost"):
+                continue
+            sid = item.get("sessionID") or ""
+            title = (item.get("customTitle") or "").strip()
+            if not sid or not title:
+                continue
+            result["tabs"].append({"title": title, "session_id": sid,
+                                   "messages": len(item.get("conversation") or [])})
+    emit(result)
+
+
+async def run_history(args):
+    """Emit one stored session's chat transcript so another HermesBar can rebuild the tab:
+    user/assistant rows only — tool rows, archived duplicates and the /compress
+    "[PRIOR CONTEXT …]" summary block are dropped."""
+    sid = args.session_id or ""
+    if not sid:
+        emit({"event": "history.error", "error": "no session id"})
+        return
+    from hermes_cli.gateway_client import connect_gateway, GatewayRPCError
+    try:
+        async with connect_gateway() as client:
+            try:
+                snap = await client.rpc("session.resume", session_id=sid)
+            except GatewayRPCError as exc:
+                if _is_not_found(exc):
+                    emit({"event": "history.error", "error": "session not found", "not_found": True})
+                    return
+                raise
+            emit({"event": "history.begin", "session_id": sid,
+                  "replay_epoch": snap.get("replay_epoch") or "",
+                  "last_sequence": snap.get("last_sequence"),
+                  "running": bool(snap.get("running")),
+                  "message_count": int(snap.get("message_count") or 0)})
+            rows = []
+            for m in (snap.get("messages") or []):
+                if m.get("archived"):
+                    continue
+                role = m.get("role") or ""
+                if role not in ("user", "assistant"):
+                    continue
+                content = m.get("content")
+                if isinstance(content, list):
+                    content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                head = content.lstrip()
+                if head.startswith(("[PRIOR CONTEXT", "[CONTEXT COMPACTION")):
+                    continue  # /compress or auto-compaction summary block, not a chat bubble
+                if role == "user" and head.startswith("[System:"):
+                    continue  # gateway notice marker row
+                ts = m.get("timestamp")
+                rows.append({"role": role, "text": content,
+                             "timestamp": float(ts) if isinstance(ts, (int, float)) else 0.0})
+            for i in range(0, len(rows), 25):
+                emit({"event": "history.messages", "session_id": sid, "messages": rows[i:i + 25]})
+            emit({"event": "history.done", "session_id": sid, "count": len(rows)})
+    except Exception as exc:
+        emit({"event": "history.error", "error": str(exc)})
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe", "end"])
+    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe", "end", "tabs", "history"])
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
@@ -729,6 +814,10 @@ def main():
         asyncio.run(run_probe(args))
     elif args.mode == "end":
         asyncio.run(run_end(args))
+    elif args.mode == "tabs":
+        run_tabs(args)
+    elif args.mode == "history":
+        asyncio.run(run_history(args))
     else:
         asyncio.run(run_delete(args))
 

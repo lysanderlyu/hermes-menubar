@@ -1373,6 +1373,8 @@ final class SessionStore {
     let autoReconnectMax = 5
     var autoReconnecting = false
     var probeInFlight = false
+    /// Same-title remote continuation lookup/history import is in flight for this tab.
+    var titleAttachInFlight = false
     var lastProbeAt: Date?
     /// Last seen gateway event-stream cursor for this session ("replay_epoch", "last_sequence").
     /// Used to ask `session.events.since` for missed frames and reattach instead of re-running.
@@ -2262,6 +2264,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
                 self.updateSessionTabs()
                 self.saveState()
+                // A fresh remote tab renamed to the title of a tab that exists on the host
+                // continues that host session (see attachRemoteByTitle).
+                self.attachRemoteByTitle(index: index)
             }
             self.panel.makeFirstResponder(self.inputField)
         }
@@ -4443,6 +4448,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateSessionTabs()
         updateUnreadBadge()
+        scheduleStateSave()
+    }
+
+    // MARK: - Same-title continuation on a remote host (approach A: host state.json)
+
+    /// A fresh remote tab renamed to the title of a tab that already exists on its host
+    /// continues that session: the host HermesBar's own `state.json` maps `customTitle` →
+    /// `sessionID` (bridge mode `tabs`), and the stored transcript is imported
+    /// (bridge mode `history`) so the tab shows the history before the next message resumes it.
+    private func attachRemoteByTitle(index: Int) {
+        guard index >= 0, index < sessions.count else { return }
+        let target = sessions[index]
+        guard let host = target.remoteHost, !host.isEmpty, !target.titleAttachInFlight else { return }
+        guard (target.sessionID ?? "").isEmpty, target.conversation.isEmpty,
+              let title = target.customTitle, !title.isEmpty else { return }
+        target.titleAttachInFlight = true
+        if sessions.indices.contains(currentIndex), sessions[currentIndex] === target, !suppressUI {
+            statusLabel.stringValue = "Looking up remote tab · \(title)"
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.ensureRemoteBridge(host: host) else {
+                DispatchQueue.main.async { target.titleAttachInFlight = false }
+                return
+            }
+            var matchSid: String?
+            for obj in self.remoteBridgeEvents(host: host, mode: "tabs", sid: nil, timeout: 20)
+            where obj["event"] as? String == "tabs.list" {
+                let tabs = obj["tabs"] as? [[String: Any]] ?? []
+                matchSid = tabs.first { ($0["title"] as? String) == title }?["session_id"] as? String
+                break
+            }
+            guard let sid = matchSid, !sid.isEmpty else {
+                DispatchQueue.main.async {
+                    target.titleAttachInFlight = false
+                    if self.sessions.indices.contains(self.currentIndex),
+                       self.sessions[self.currentIndex] === target, !self.suppressUI {
+                        self.statusLabel.stringValue = "No remote tab named \(title)"
+                    }
+                }
+                return
+            }
+            let events = self.remoteBridgeEvents(host: host, mode: "history", sid: sid, timeout: 30)
+            DispatchQueue.main.async {
+                target.titleAttachInFlight = false
+                self.applyRemoteHistory(target: target, sid: sid, events: events, title: title)
+            }
+        }
+    }
+
+    /// Run one bridge mode over ssh and parse its JSON lines. Blocking — call off the main thread.
+    private func remoteBridgeEvents(host: String, mode: String, sid: String?, timeout: TimeInterval) -> [[String: Any]] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: nil, command: nil)]
+        let out = Pipe()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return []
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            if p.isRunning { p.terminate() }
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        var events: [[String: Any]] = []
+        for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+            if let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] {
+                events.append(obj)
+            }
+        }
+        return events
+    }
+
+    /// Apply the imported transcript to the tab: sessionID + conversation + times + replay cursor,
+    /// so the next message resumes that host session through the normal remote bridge path.
+    private func applyRemoteHistory(target: SessionStore, sid: String, events: [[String: Any]], title: String) {
+        guard sessions.contains(where: { $0 === target }) else { return }
+        guard (target.sessionID ?? "").isEmpty, target.conversation.isEmpty else { return }
+        var epoch: String?
+        var seq: Int?
+        var running = false
+        var imported: [(String, String)] = []
+        var times: [Int: Date] = [:]
+        var errorText: String?
+        for obj in events {
+            switch obj["event"] as? String {
+            case "history.begin":
+                if let e = obj["replay_epoch"] as? String, !e.isEmpty { epoch = e }
+                if let n = obj["last_sequence"] as? NSNumber { seq = n.intValue }
+                running = (obj["running"] as? Bool) ?? false
+            case "history.messages":
+                for m in obj["messages"] as? [[String: Any]] ?? [] {
+                    guard let role = m["role"] as? String, let text = m["text"] as? String, !text.isEmpty else { continue }
+                    imported.append((role, text))
+                    var ts = (m["timestamp"] as? NSNumber)?.doubleValue ?? 0
+                    if ts > 1_000_000_000_000 { ts /= 1000 }   // milliseconds guard
+                    if ts > 0 { times[imported.count - 1] = Date(timeIntervalSince1970: ts) }
+                }
+            case "history.error":
+                errorText = (obj["error"] as? String) ?? "history failed"
+            default:
+                break
+            }
+        }
+        guard errorText == nil, !imported.isEmpty else {
+            if sessions.indices.contains(currentIndex), sessions[currentIndex] === target, !suppressUI {
+                statusLabel.stringValue = errorText.map { "Continue failed: \($0)" } ?? "Remote session is empty"
+            }
+            return
+        }
+        target.sessionID = sid
+        target.conversation = imported
+        target.messageTimes = times
+        if let epoch { target.replayEpoch = epoch }
+        if let seq { target.replaySeq = seq }
+        if running { target.remoteBusy = true }
+        target.remoteOffline = false
+        if sessions.indices.contains(currentIndex), sessions[currentIndex] === target {
+            renderTranscript()
+            requestTranscriptScrollToEnd()
+            updateSessionHeader()
+            if !suppressUI {
+                statusLabel.stringValue = running
+                    ? "Continued remote tab · \(title) · \(imported.count) msgs (turn running on host)"
+                    : "Continued remote tab · \(title) · \(imported.count) msgs"
+            }
+        }
+        updateSessionTabs()
         scheduleStateSave()
     }
 
