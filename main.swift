@@ -7374,6 +7374,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func presentApproval(_ event: [String: Any]) {
         pendingApprovals.append(event)
+        // Approvals are always a sheet on the HermesBar panel: if the panel is hidden bring it
+        // up instead of floating a separate modal that can get lost behind other windows.
+        if !panel.isVisible, !suppressUI {
+            showPanel()
+        }
         if panel.isVisible, !suppressUI {
             if let idx = activeAssistantIndex {
                 removeCachedMessage(idx)
@@ -7383,10 +7388,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             statusLabel.stringValue = "Approval required"
         }
         // The tab warning (⚠) and the menu-bar title must switch to Approval even when the
-        // panel is hidden (modal alert path) or the request belongs to a background tab.
+        // request belongs to a background tab.
         refreshTabsSoon()
         updateUnreadBadge()
-        if !panel.isVisible, activeApprovalAlert == nil {
+        if activeApprovalAlert == nil {
             showNextApproval()
         }
     }
@@ -7525,19 +7530,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
 
-        if panel.isVisible {
-            alert.beginSheetModal(for: panel) { [weak self] _ in
-                guard let self, self.activeApprovalAlert === alert else { return }
-                let choice = self.approvalModalChoice ?? "deny"
-                self.approvalModalChoice = nil
-                finish(choice)
-            }
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            _ = alert.runModal()
-            guard activeApprovalAlert === alert else { return }
-            let choice = approvalModalChoice ?? "deny"
-            approvalModalChoice = nil
+        if !panel.isVisible {
+            showPanel()
+        }
+        alert.beginSheetModal(for: panel) { [weak self] _ in
+            guard let self, self.activeApprovalAlert === alert else { return }
+            let choice = self.approvalModalChoice ?? "deny"
+            self.approvalModalChoice = nil
             finish(choice)
         }
     }
