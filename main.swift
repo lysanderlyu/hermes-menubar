@@ -1577,8 +1577,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var needsInitialScrollToBottom = true
     private var pendingScrollRestoreTarget: SessionStore?
     private var watchdogTimer: Timer?
-    private var externalRunPollTimer: Timer?
-    private var externalRunPollIndex = 0
     private var autoApproveCommands = false
     private var useGatewayMode = true
     /// 10 s timer that pulls the gateway transcript for idle tabs while the panel is open, so
@@ -1829,7 +1827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         loadGatewayConfig()
         loadSlashCommands()
         loadState()
-        startExternalActivityPoll()
+        // Visibility-driven attach lives in applySyncedTranscript (current tab only).
         if let saved = UserDefaults.standard.dictionary(forKey: "HermesBarContextTokens") {
             for (k, v) in saved {
                 if let n = v as? NSNumber { contextTokensBySession[k] = n.intValue }
@@ -4785,10 +4783,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     /// Command string for running the bridge through ssh on the remote host.
     private func remoteBridgeCommand(mode: String, sid: String?, text: String?, command: String?,
-                                     inputID: String? = nil, reattach: Bool = false) -> String {
+                                     inputID: String? = nil, reattach: Bool = false,
+                                     attachOnly: Bool = false) -> String {
         var parts = [
             "PYTHONPATH=\"$HOME/.hermes/hermes-agent\"",
             "HERMES_HOME=\"$HOME/.hermes\"",
+            "HERMESBAR_TURN_HINT=" + shellQuoted(Self.absolutePathHint),
             "\"$HOME/.hermes/hermes-agent/venv/bin/python\"",
             "\"$HOME/.hermes/hermesbar/hermes_gateway_bridge.py\"",
             mode,
@@ -4811,6 +4811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     parts += ["--last-sequence", String(seq)]
                 }
             }
+            if attachOnly { parts += ["--attach-only"] }
             parts += ["--prompt-stdin"]
         } else if mode == "remember" {
             parts += ["--title", shellQuoted(command ?? "")]
@@ -5639,6 +5640,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let seq { item.replaySeq = seq }
         let isRemote = item.remoteHost?.isEmpty == false
         if isRemote { item.remoteBusy = running && !item.isRunning }
+        // Only the tab the user is actually looking at attaches to a turn started on another
+        // surface (local or remote); background tabs keep just the busy badge so no extra
+        // ssh bridges fan out.
+        if running, !item.isRunning, item === self.session, item.sessionID == sid,
+           panel.isVisible, item.nativeBridgeProcess == nil, !item.autoReconnecting {
+            attachExternalRun(sid: sid)
+            return
+        }
         guard !failed, !rows.isEmpty else { return }
         // Locate the last local bubble the gateway transcript also has: everything it has after
         // that anchor was written by another surface while this tab was idle. Local rows after
@@ -6464,7 +6473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
             p.arguments = ["-T"] + sshOptions + [host, remoteBridgeCommand(mode: mode, sid: sid, text: text,
                                                                            command: command, inputID: inputID,
-                                                                           reattach: reattach)]
+                                                                           reattach: reattach, attachOnly: attachOnly)]
             promptOverStdin = mode == "run"
         } else {
             p.executableURL = URL(fileURLWithPath: hermesPythonPath)
@@ -7964,43 +7973,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    /// Idle local tabs can be woken by gateway-side events (e.g. a watch-pattern notification
-    /// injects a message and runs a turn) with no HermesBar bridge attached. Probe one local tab
-    /// per tick round-robin; if the gateway reports a running turn and the tab is idle locally,
-    /// attach a read-only bridge so the tab streams it instead of looking frozen.
-    private func startExternalActivityPoll() {
-        externalRunPollTimer?.invalidate()
-        let timer = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
-            self?.pollExternalActivity()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        externalRunPollTimer = timer
-    }
-
-    private func pollExternalActivity() {
-        let localTabs = sessions.filter {
-            ($0.remoteHost ?? "").isEmpty && ($0.sessionID ?? "").hasPrefix("local-")
-        }
-        guard !localTabs.isEmpty else { return }
-        externalRunPollIndex = (externalRunPollIndex + 1) % localTabs.count
-        let target = localTabs[externalRunPollIndex]
-        guard let sid = target.sessionID, !sid.isEmpty else { return }
-        guard !target.isRunning, target.nativeBridgeProcess == nil, !target.autoReconnecting else { return }
-        probeLocalTurnState(sid: sid) { [weak self, weak target] result in
-            guard let self, let target else { return }
-            guard (result["ok"] as? Bool) == true, (result["running"] as? Bool) == true else { return }
-            self.withSession(target) {
-                guard self.sessionID == sid, !self.isRunning,
-                      self.nativeBridgeProcess == nil, !self.session.autoReconnecting else { return }
-                self.attachExternalRun(sid: sid)
-            }
-        }
-    }
-
     private func attachExternalRun(sid: String) {
         finishReveal()
         logBridgeError("external run detected sid=\(sid) — attaching bridge")
         session.externalAttach = true
+        session.remoteBusy = false
         let request = PendingRequest(query: "", userVisible: "")
         activeRequest = request
         interruptedRequest = false
