@@ -1387,6 +1387,9 @@ final class SessionStore {
     var customTitle: String?
     var remoteHost: String?
     var pendingSeedContext: String?
+    /// Cross-surface transcript sync: last gateway history fetch for this tab and in-flight flag.
+    var lastTranscriptSyncAt: Date?
+    var transcriptSyncInFlight = false
     /// One-shot topic note for the next message of an ongoing session: a tab rename while the
     /// session already exists prepends `topicInstructions` once (it then lives in the history).
     var pendingTopicNote: String?
@@ -1578,6 +1581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var externalRunPollIndex = 0
     private var autoApproveCommands = false
     private var useGatewayMode = true
+    /// 10 s timer that pulls the gateway transcript for idle tabs while the panel is open, so
+    /// another surface's turns show up here too.
+    private var sessionSyncTimer: Timer?
     private var staleSessionTimer: Timer?
     private let staleSessionMaxAge: TimeInterval = 7 * 24 * 60 * 60
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
@@ -3617,6 +3623,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateUnreadBadge()
         updateSessionTabs()
+        startSessionSyncTimer()
+        syncSessionTranscript(session, force: true)
         if let remote = session.remoteHost, !remote.isEmpty {
             probeRemoteSessionsIfNeeded(only: session, minInterval: 15)
         }
@@ -5494,6 +5502,155 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.makeFirstResponder(inputField)
     }
 
+    // MARK: - Cross-surface transcript sync
+
+    private func startSessionSyncTimer() {
+        guard sessionSyncTimer == nil else { return }
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            self?.syncVisibleTabs()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sessionSyncTimer = timer
+    }
+
+    /// Panel visible: pull every idle tab's gateway transcript (staggered), so messages written
+    /// by another surface (air's remote tab, mini's local tab, Telegram, TUI) appear here.
+    private func syncVisibleTabs() {
+        guard panel.isVisible else { return }
+        var order = 0
+        for item in sessions where !item.isRunning && !(item.sessionID ?? "").isEmpty {
+            let delay = Double(order) * 0.6
+            order += 1
+            if delay <= 0 {
+                syncSessionTranscript(item)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak item] in
+                    guard let self, let item else { return }
+                    self.syncSessionTranscript(item)
+                }
+            }
+        }
+    }
+
+    private func syncSessionTranscript(_ item: SessionStore, force: Bool = false) {
+        guard !item.isRunning, !item.transcriptSyncInFlight,
+              let sid = item.sessionID, !sid.isEmpty else { return }
+        if !force, let last = item.lastTranscriptSyncAt, Date().timeIntervalSince(last) < 4 { return }
+        item.transcriptSyncInFlight = true
+        item.lastTranscriptSyncAt = Date()
+        let host = item.remoteHost
+        DispatchQueue.global(qos: .utility).async { [weak self, weak item] in
+            guard let self else { return }
+            var events: [[String: Any]] = []
+            if let host, !host.isEmpty {
+                if self.ensureRemoteBridge(host: host) {
+                    events = self.remoteBridgeEvents(host: host, mode: "history", sid: sid, timeout: 30)
+                }
+            } else {
+                events = self.localBridgeEvents(mode: "history", sid: sid, timeout: 30)
+            }
+            DispatchQueue.main.async {
+                guard let item else { return }
+                item.transcriptSyncInFlight = false
+                self.applySyncedTranscript(item, sid: sid, events: events)
+            }
+        }
+    }
+
+    /// Blocking: run one bridge mode through the local python and parse its JSON lines.
+    /// Call off the main thread.
+    private func localBridgeEvents(mode: String, sid: String?, timeout: TimeInterval) -> [[String: Any]] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: hermesPythonPath)
+        p.arguments = [gatewayBridgeScriptPath, mode, "--session-id", sid ?? ""]
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"
+        if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+            env["HERMES_HOME"] = "\(home)/.hermes"
+        }
+        p.environment = env
+        let out = Pipe()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return []
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            if p.isRunning { p.terminate() }
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        var events: [[String: Any]] = []
+        for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+            if let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] {
+                events.append(obj)
+            }
+        }
+        return events
+    }
+
+    /// Merge a fresh gateway transcript into an idle tab: append only rows the other surface
+    /// added (the local user/assistant rows must be an exact prefix, so metadata, attachments,
+    /// queued text and diverged histories are left untouched), and adopt cursor / busy flag.
+    private func applySyncedTranscript(_ item: SessionStore, sid: String, events: [[String: Any]]) {
+        guard sessions.contains(where: { $0 === item }), item.sessionID == sid, !item.isRunning else { return }
+        var epoch: String?
+        var seq: Int?
+        var running = false
+        var rows: [(role: String, text: String, ts: Double)] = []
+        var failed = false
+        for obj in events {
+            switch obj["event"] as? String {
+            case "history.begin":
+                if let e = obj["replay_epoch"] as? String, !e.isEmpty { epoch = e }
+                if let n = obj["last_sequence"] as? NSNumber { seq = n.intValue }
+                running = (obj["running"] as? Bool) ?? false
+            case "history.messages":
+                for m in obj["messages"] as? [[String: Any]] ?? [] {
+                    guard let role = m["role"] as? String, let text = m["text"] as? String, !text.isEmpty else { continue }
+                    var ts = (m["timestamp"] as? NSNumber)?.doubleValue ?? 0
+                    if ts > 1_000_000_000_000 { ts /= 1000 }
+                    rows.append((role, text, ts))
+                }
+            case "history.error":
+                failed = true
+            default:
+                break
+            }
+        }
+        if let epoch { item.replayEpoch = epoch }
+        if let seq { item.replaySeq = seq }
+        let isRemote = item.remoteHost?.isEmpty == false
+        if isRemote { item.remoteBusy = running && !item.isRunning }
+        guard !failed, !rows.isEmpty else { return }
+        let localRows = item.conversation.filter { $0.0 == "user" || $0.0 == "assistant" }
+        let n = localRows.count
+        if rows.count < n { return }   // local has rows the store doesn't (unsent/optimistic): leave it
+        for i in 0..<n where localRows[i].0 != rows[i].role || localRows[i].1 != rows[i].text {
+            return                     // diverged histories (compaction, edits): never rewrite silently
+        }
+        guard rows.count > n else { return }
+        var changed = 0
+        for r in rows[n...] {
+            let idx = item.conversation.count
+            item.conversation.append((r.role, r.text))
+            if r.ts > 0 { item.messageTimes[idx] = Date(timeIntervalSince1970: r.ts) }
+            changed += 1
+        }
+        guard changed > 0 else { return }
+        if item === self.session {
+            renderTranscript()
+            if item.scrollAtBottom { requestTranscriptScrollToEnd() }
+            updateSessionHeader()
+        }
+        updateSessionTabs()
+        scheduleStateSave()
+    }
+
     private func switchToSession(_ index: Int) {
         guard index >= 0, index < sessions.count, index != currentIndex else { return }
         syncActiveUIState()
@@ -5531,6 +5688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         restoreSessionScrollPosition(for: session)
         updateUnreadBadge()
         updateSessionTabs()
+        syncSessionTranscript(session, force: true)
         if let remote = session.remoteHost, !remote.isEmpty {
             probeRemoteSessionsIfNeeded(only: session, minInterval: 15)
         }
