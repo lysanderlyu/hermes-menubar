@@ -1418,6 +1418,60 @@ final class SessionStore {
     }
 }
 
+/// Rename-field helper: Tab lists the remote host's session titles (a menu filtered by the
+/// typed prefix) and fills the picked one; a single match completes immediately. The alert's
+/// field editor forwards `control(_:textView:doCommandBy:)` here for `insertTab:`.
+final class RenameFieldDelegate: NSObject, NSTextFieldDelegate {
+    var titles: [String] = []
+    var onRequestTitles: (() -> Void)?
+    weak var pickTextView: NSTextView?
+    weak var pickControl: NSControl?
+
+    static func matches(_ titles: [String], typed raw: String) -> [String] {
+        let typed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if typed.isEmpty { return titles }
+        let prefix = titles.filter { $0.lowercased().hasPrefix(typed) }
+        if !prefix.isEmpty { return prefix }
+        return titles.filter { $0.lowercased().contains(typed) }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.insertTab(_:)) else { return false }
+        if titles.isEmpty { onRequestTitles?(); return true }
+        let matches = Self.matches(titles, typed: textView.string)
+        if matches.isEmpty { return true }
+        if matches.count == 1 {
+            setField(control, textView: textView, to: matches[0])
+            return true
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for title in matches {
+            let item = NSMenuItem(title: title, action: #selector(pickMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = title
+            menu.addItem(item)
+        }
+        pickTextView = textView
+        pickControl = control
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: control.bounds.height + 2), in: control)
+        return true
+    }
+
+    @objc func pickMenuItem(_ sender: NSMenuItem) {
+        guard let title = sender.representedObject as? String, let tv = pickTextView,
+              let control = pickControl else { return }
+        setField(control, textView: tv, to: title)
+        pickTextView = nil
+    }
+
+    private func setField(_ control: NSControl, textView: NSTextView, to title: String) {
+        textView.string = title
+        textView.selectedRange = NSRange(location: (title as NSString).length, length: 0)
+        control.stringValue = title
+    }
+}
+
 final class ClickableLabel: NSTextField {
     var onClick: (() -> Void)?
     var onHover: ((Bool) -> Void)?
@@ -1529,6 +1583,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var gatewayBaseURL = URL(string: "http://127.0.0.1:8642")!
     private var gatewayAPIKey = ""
     private var activeApprovalAlert: NSAlert?
+    /// Three-way close dialog (Close Tab Only / End Session & Close / Cancel).
+    private var closeTabAlert: NSAlert?
+    /// Rename dialog field delegate (Tab completes remote session titles) + its tab-title cache.
+    private var renameFieldDelegate: RenameFieldDelegate?
+    private var remoteTabTitlesCache: [String: (titles: [String], at: Date)] = [:]
+    private var closeTabChoice: String?
     private var lastActivityToggle: (index: Int, time: TimeInterval)?
     private var activeApprovalButtons: [NSButton] = []
     private var activeApprovalChoices: [String] = []
@@ -2246,7 +2306,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
         field.stringValue = sessions[index].customTitle ?? ""
-        field.placeholderString = "Tab name"
+        field.placeholderString = "Tab name · Tab lists remote titles"
+        let titleDelegate = RenameFieldDelegate()
+        renameFieldDelegate = titleDelegate
+        field.delegate = titleDelegate
+        if let host = sessions[index].remoteHost, !host.isEmpty {
+            titleDelegate.onRequestTitles = { [weak self, weak titleDelegate] in
+                guard let self else { return }
+                self.loadRemoteTabTitles(host: host) { [weak titleDelegate] titles in
+                    titleDelegate?.titles = titles
+                }
+            }
+            loadRemoteTabTitles(host: host) { [weak titleDelegate] titles in
+                titleDelegate?.titles = titles
+            }
+        }
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
@@ -2268,6 +2342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 // continues that host session (see attachRemoteByTitle).
                 self.attachRemoteByTitle(index: index)
             }
+            self.renameFieldDelegate = nil
             self.panel.makeFirstResponder(self.inputField)
         }
         if panel.isVisible {
@@ -4001,6 +4076,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let sid = oldSID, !sid.isEmpty {
             if let host = session.remoteHost, !host.isEmpty {
                 endRemoteSession(sid: sid, host: host)
+            } else if sid.hasPrefix("local-") {
+                endLocalSession(sid: sid)
             } else if loadGatewayConfig() {
                 gatewayRequest(path: "/api/sessions/\(sid)", method: "PATCH", body: ["end_reason": "closed"]) { _ in }
             }
@@ -4027,6 +4104,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         saveState()
         panel.makeFirstResponder(inputField)
+    }
+
+    /// Local gateway-native (`local-*`) session end through the gateway WS RPC the tab already
+    /// uses for turns: bridge `end` → `session.resume` + `session.detach(end_reason=closed)`,
+    /// stamped in state.db like the PATCH /api/sessions/<sid> does (that HTTP API needs
+    /// API_SERVER_KEY from ~/.hermes/.env and is absent on a laptop running only the gateway).
+    private func endLocalSession(sid: String, completion: ((Bool) -> Void)? = nil) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: self.hermesPythonPath)
+            p.arguments = [self.gatewayBridgeScriptPath, "end", "--session-id", sid, "--command", ""]
+            var env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"
+            if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+                env["HERMES_HOME"] = "\(home)/.hermes"
+            }
+            p.environment = env
+            let out = Pipe()
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            var parsed: [String: Any]?
+            do {
+                try p.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    if p.isRunning { p.terminate() }
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if obj["event"] as? String == "end.result" { parsed = obj; break }
+                }
+            } catch {
+                parsed = nil
+            }
+            let ok = (parsed?["ok"] as? Bool) ?? false
+            if ok {
+                self.logBridgeError("local end ok: \(sid) found=\((parsed?["found"] as? Bool) ?? true)")
+            } else {
+                let err = (parsed?["error"] as? String) ?? "no reply from local bridge"
+                self.logBridgeError("local end failed: \(sid) err=\(err)")
+                DispatchQueue.main.async { self.statusLabel.stringValue = "End failed: \(err)" }
+            }
+            DispatchQueue.main.async { completion?(ok) }
+        }
     }
 
     /// Ctrl+E on a remote tab: end the session on the remote gateway. The bridge `end` mode
@@ -4457,6 +4582,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// continues that session: the host HermesBar's own `state.json` maps `customTitle` →
     /// `sessionID` (bridge mode `tabs`), and the stored transcript is imported
     /// (bridge mode `history`) so the tab shows the history before the next message resumes it.
+    /// Titles that can be continued on `host` (bridge `tabs`: its open HermesBar tabs plus
+    /// titles remembered for closed ones). Cached 60 s so Tab completes without waiting on ssh.
+    private func loadRemoteTabTitles(host: String, completion: @escaping ([String]) -> Void) {
+        if let cached = remoteTabTitlesCache[host], Date().timeIntervalSince(cached.at) < 60 {
+            completion(cached.titles)
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.ensureRemoteBridge(host: host) else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            var titles: [String] = []
+            for obj in self.remoteBridgeEvents(host: host, mode: "tabs", sid: nil, timeout: 15)
+            where obj["event"] as? String == "tabs.list" {
+                titles = (obj["tabs"] as? [[String: Any]] ?? []).compactMap { $0["title"] as? String }
+                break
+            }
+            DispatchQueue.main.async {
+                if !titles.isEmpty { self.remoteTabTitlesCache[host] = (titles, Date()) }
+                completion(titles)
+            }
+        }
+    }
+
     private func attachRemoteByTitle(index: Int) {
         guard index >= 0, index < sessions.count else { return }
         let target = sessions[index]
@@ -4635,6 +4785,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 }
             }
             parts += ["--prompt-stdin"]
+        } else if mode == "remember" {
+            parts += ["--title", shellQuoted(command ?? "")]
         } else {
             parts += ["--command", shellQuoted(command ?? "")]
         }
@@ -5104,22 +5256,129 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         let target = session
+        let host = (target.remoteHost?.isEmpty == false) ? target.remoteHost : nil
         let alert = NSAlert()
-        alert.messageText = "End This Session?"
-        alert.informativeText = "The chat history stays saved. The session is marked ended and this tab closes.\n\(sid)"
+        alert.messageText = "Close This Tab?"
+        alert.informativeText = "Close Tab Only leaves the session alive on \(host ?? "the gateway") — history stays and a later tab renamed to this title continues it.\nEnd Session marks the session ended (history stays saved).\n\(sid)"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "End Session")
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self, response == .alertSecondButtonReturn else { return }
-            self.deleteGatewaySession(id: sid, target: target)
+        alert.addButton(withTitle: "OK")
+        alert.buttons[0].isHidden = true
+        alert.buttons[0].keyEquivalent = ""
+        let buttonStack = NSStackView()
+        buttonStack.orientation = .horizontal
+        buttonStack.spacing = 8
+        buttonStack.distribution = .fillEqually
+        let options: [(String, String)] = [
+            ("close", "Close Tab Only"),
+            ("end", "End Session & Close"),
+            ("cancel", "Cancel"),
+        ]
+        for (i, opt) in options.enumerated() {
+            let button = NSButton(title: opt.1, target: self, action: #selector(closeTabAlertButtonClicked(_:)))
+            button.bezelStyle = .rounded
+            button.font = NSFont.systemFont(ofSize: 12)
+            button.tag = i
+            if opt.0 == "cancel" { button.keyEquivalent = "\u{1b}" }
+            buttonStack.addArrangedSubview(button)
+        }
+        buttonStack.frame = NSRect(x: 0, y: 0, width: 532, height: 28)
+        alert.accessoryView = buttonStack
+        closeTabAlert = alert
+        closeTabChoice = nil
+        let finish: (String) -> Void = { [weak self] choice in
+            guard let self else { return }
+            self.closeTabAlert = nil
+            self.closeTabChoice = nil
+            switch choice {
+            case "close":
+                self.closeTabKeepingSession(target)
+            case "end":
+                self.deleteGatewaySession(id: sid, target: target)
+            default:
+                break
+            }
         }
         if panel.isVisible {
-            alert.beginSheetModal(for: panel) { response in
-                finish(response)
+            alert.beginSheetModal(for: panel) { [weak self] _ in
+                guard let self, self.closeTabAlert === alert else { return }
+                finish(self.closeTabChoice ?? "cancel")
             }
         } else {
-            finish(alert.runModal())
+            NSApp.activate(ignoringOtherApps: true)
+            _ = alert.runModal()
+            guard closeTabAlert === alert else { return }
+            finish(closeTabChoice ?? "cancel")
+        }
+    }
+
+    @objc private func closeTabAlertButtonClicked(_ sender: NSButton) {
+        guard let alert = closeTabAlert else { return }
+        let index = sender.tag
+        let choices = ["close", "end", "cancel"]
+        guard index >= 0, index < choices.count else { return }
+        closeTabChoice = choices[index]
+        let window = alert.window
+        if let parent = window.sheetParent {
+            parent.endSheet(window, returnCode: .alertFirstButtonReturn)
+        } else {
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+        }
+    }
+
+    /// "Close Tab Only": close the tab but leave the gateway session alive (no PATCH/`end`).
+    /// A later tab renamed to the same title continues it: the title → session id mapping is
+    /// remembered on the host (bridge `remember`, merged into `tabs` lookups).
+    private func closeTabKeepingSession(_ target: SessionStore) {
+        guard let idx = sessions.firstIndex(where: { $0 === target }) else { return }
+        if idx != currentIndex { switchToSession(idx) }
+        guard !isRunning else {
+            statusLabel.stringValue = "Cannot close a running tab"
+            return
+        }
+        let sid = target.sessionID ?? ""
+        let title = (target.customTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty, !sid.isEmpty {
+            rememberClosedTabTitle(title, sid: sid, host: target.remoteHost)
+        }
+        if sessions.count <= 1 {
+            // Last tab: the panel hides instead of closing — clear the session id so the next
+            // message here starts a fresh session (the old one stays alive on the gateway).
+            sessionID = nil
+            session.pendingSeedContext = title.isEmpty ? nil : Self.topicSeedText(title)
+            session.draft = ""
+            saveState()
+        }
+        closeCurrentSession()
+    }
+
+    /// Persist title → session id for a kept session on its host (remote: bridge `remember`
+    /// over ssh; local: the same bridge locally). Fire-and-forget, off the main thread.
+    private func rememberClosedTabTitle(_ title: String, sid: String, host: String?) {
+        guard !title.isEmpty, !sid.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let p = Process()
+            if let host, !host.isEmpty {
+                guard self.ensureRemoteBridge(host: host) else { return }
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                p.arguments = ["-T"] + self.sshOptions + [host, self.remoteBridgeCommand(
+                    mode: "remember", sid: sid, text: nil, command: title)]
+            } else {
+                p.executableURL = URL(fileURLWithPath: self.hermesPythonPath)
+                p.arguments = [self.gatewayBridgeScriptPath, "remember", "--session-id", sid, "--title", title]
+                var env = ProcessInfo.processInfo.environment
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                env["PYTHONPATH"] = "\(home)/.hermes/hermes-agent"
+                if env["HERMES_HOME"] == nil || env["HERMES_HOME"]!.isEmpty {
+                    env["HERMES_HOME"] = "\(home)/.hermes"
+                }
+                p.environment = env
+            }
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
         }
     }
 
@@ -5129,6 +5388,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let host = target.remoteHost, !host.isEmpty {
             statusLabel.stringValue = "Ending session…"
             endRemoteSession(sid: id, host: host) { [weak self] ok in
+                guard let self, ok else { return }
+                self.finishEndedTabClose(target)
+                if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {
+                    self.statusLabel.stringValue = "Session ended"
+                }
+            }
+            return
+        }
+        // Gateway-native local tab (`local-*`): end it over the gateway WS RPC the tab already
+        // uses for turns. The HTTP PATCH needs API_SERVER_KEY, which a Mac that only runs the
+        // gateway socket (laptop's own Hermes) may not have — that was "Gateway config missing".
+        if id.hasPrefix("local-") {
+            statusLabel.stringValue = "Ending session…"
+            endLocalSession(sid: id) { [weak self] ok in
                 guard let self, ok else { return }
                 self.finishEndedTabClose(target)
                 if !self.isRunning, self.statusLabel.stringValue == "Ending session…" {

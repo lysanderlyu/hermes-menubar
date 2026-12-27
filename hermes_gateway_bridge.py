@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import uuid
 
 
@@ -712,12 +713,27 @@ def _hermesbar_state_path():
                         "HermesBar", "state.json")
 
 
+def _tab_titles_path():
+    return os.path.join(os.path.expanduser("~"), ".hermes", "hermesbar", "tab_titles.json")
+
+
+def _load_tab_titles():
+    try:
+        with open(_tab_titles_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
 def run_tabs(args):
     """Same-title continuation lookup: the HermesBar running on THIS host keeps a tab's
-    `customTitle` → `sessionID` map in its state.json. Remote tabs are skipped (that session
-    lives on another host, not this one)."""
+    `customTitle` → `sessionID` map in its state.json (open tabs, wins), and tabs closed
+    with "Close Tab Only" are remembered in ~/.hermes/hermesbar/tab_titles.json (index).
+    Remote tabs are skipped (that session lives on another host, not this one)."""
     result = {"event": "tabs.list", "ok": True, "tabs": []}
     path = _hermesbar_state_path()
+    live = set()
     try:
         with open(path, "r", encoding="utf-8") as fh:
             state = json.load(fh)
@@ -734,8 +750,39 @@ def run_tabs(args):
             title = (item.get("customTitle") or "").strip()
             if not sid or not title:
                 continue
+            live.add(title)
             result["tabs"].append({"title": title, "session_id": sid,
                                    "messages": len(item.get("conversation") or [])})
+    for title, entry in _load_tab_titles().items():
+        sid = (entry or {}).get("session_id") or ""
+        if not sid or not title or title in live:
+            continue
+        result["tabs"].append({"title": title, "session_id": sid, "messages": 0, "closed": True})
+    emit(result)
+
+
+def run_remember(args):
+    """Remember title → session id for a tab closed with "Close Tab Only": the session is
+    left alive on the gateway and a later tab renamed to the same title continues it."""
+    sid = args.session_id or ""
+    title = (args.title or args.command or "").strip()
+    result = {"event": "remember.result", "ok": False, "session_id": sid, "title": title}
+    if not sid or not title:
+        result["error"] = "session id and title required"
+        emit(result)
+        return
+    path = _tab_titles_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = _load_tab_titles()
+        data[title] = {"session_id": sid, "saved_at": time.time()}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        result["ok"] = True
+    except Exception as exc:
+        result["error"] = str(exc)
     emit(result)
 
 
@@ -791,7 +838,7 @@ async def run_history(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe", "end", "tabs", "history"])
+    parser.add_argument("mode", choices=["run", "slash", "delete", "context", "probe", "end", "tabs", "history", "remember"])
     parser.add_argument("--session-id", default="")
     parser.add_argument("--input-file", default="")
     parser.add_argument("--command", default="")
@@ -803,6 +850,7 @@ def main():
     parser.add_argument("--replay-epoch", default="")
     parser.add_argument("--last-sequence", type=int, default=-1)
     parser.add_argument("--end-reason", default="closed")
+    parser.add_argument("--title", default="")
     args = parser.parse_args()
     if args.mode == "run":
         asyncio.run(run_turn(args))
@@ -818,6 +866,8 @@ def main():
         run_tabs(args)
     elif args.mode == "history":
         asyncio.run(run_history(args))
+    elif args.mode == "remember":
+        run_remember(args)
     else:
         asyncio.run(run_delete(args))
 
