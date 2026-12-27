@@ -1754,6 +1754,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return sid.hasPrefix("local-")
     }
 
+    /// Main-queue hop that also runs while a modal NSAlert owns the main thread: NSAlert.runModal
+    /// does not service the main GCD queue, so post into the modal run-loop mode instead —
+    /// otherwise bridge output (e.g. an `approval.settled` from another viewer) sits behind the
+    /// modal until the user answers a prompt that was already resolved.
+    private func dispatchToMain(_ block: @escaping () -> Void) {
+        if NSApp.modalWindow != nil {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.modalPanel.rawValue as CFString, block)
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
     private func logBridgeError(_ text: String) {
         let path = "/tmp/hermesbar-native-bridge.log"
         let line = String(format: "%.0f ", Date().timeIntervalSince1970) + text + "\n"
@@ -5627,21 +5640,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let isRemote = item.remoteHost?.isEmpty == false
         if isRemote { item.remoteBusy = running && !item.isRunning }
         guard !failed, !rows.isEmpty else { return }
-        let localRows = item.conversation.filter { $0.0 == "user" || $0.0 == "assistant" }
-        let n = localRows.count
-        if rows.count < n { return }   // local has rows the store doesn't (unsent/optimistic): leave it
-        for i in 0..<n where localRows[i].0 != rows[i].role || localRows[i].1 != rows[i].text {
-            return                     // diverged histories (compaction, edits): never rewrite silently
+        // Locate the last local bubble the gateway transcript also has: everything it has after
+        // that anchor was written by another surface while this tab was idle. Local rows after
+        // the anchor are only tolerated when they are HermesBar-made artifacts.
+        let loc: [(convIndex: Int, role: String, text: String)] = item.conversation.enumerated().compactMap { entry in
+            let (role, text) = entry.element
+            return (role == "user" || role == "assistant") ? (entry.offset, role, text) : nil
         }
-        guard rows.count > n else { return }
-        var changed = 0
-        for r in rows[n...] {
+        var anchorLocal: Int?
+        var anchorGateway: Int?
+        if !loc.isEmpty {
+            for li in stride(from: loc.count - 1, through: 0, by: -1) {
+                let text = loc[li].text
+                if let gj = rows.lastIndex(where: { $0.role == loc[li].role && $0.text == text }) {
+                    anchorLocal = li
+                    anchorGateway = gj
+                    break
+                }
+                if !(text == "(interrupted)" || text.hasPrefix("(error)")
+                     || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    return   // a local row the store lacks (queued, unsent, diverged): touch nothing
+                }
+            }
+        }
+        var inserts: [(convIndex: Int, role: String, text: String, ts: Double)] = []
+        var trailing: [(role: String, text: String, ts: Double)] = []
+        if let al = anchorLocal, let ag = anchorGateway {
+            // A turn started on another surface that this tab attached to mid-flight
+            // (attachExternalRun) recorded only the assistant bubble: backfill the user prompt
+            // that immediately precedes that exact assistant reply.
+            if loc[al].role == "assistant", ag >= 1, rows[ag - 1].role == "user",
+               loc[al].convIndex == item.conversation.count - 1 {
+                let prevHasPrompt = al >= 1 && loc[al - 1].role == "user" && loc[al - 1].text == rows[ag - 1].text
+                if !prevHasPrompt {
+                    inserts.append((loc[al].convIndex, rows[ag - 1].role, rows[ag - 1].text, rows[ag - 1].ts))
+                }
+            }
+            if ag + 1 < rows.count { trailing = Array(rows[(ag + 1)...]) }
+        } else if loc.isEmpty {
+            trailing = rows          // brand-new/cleared tab: take the whole gateway transcript
+        } else {
+            return                   // no shared bubble at all: unrelated or heavily rewritten
+        }
+        guard !inserts.isEmpty || !trailing.isEmpty else { return }
+        for ins in inserts.sorted(by: { $0.convIndex > $1.convIndex }) {
+            insertConversationRow(role: ins.role, text: ins.text, ts: ins.ts, at: ins.convIndex, into: item)
+        }
+        for r in trailing {
             let idx = item.conversation.count
             item.conversation.append((r.role, r.text))
             if r.ts > 0 { item.messageTimes[idx] = Date(timeIntervalSince1970: r.ts) }
-            changed += 1
         }
-        guard changed > 0 else { return }
         if item === self.session {
             renderTranscript()
             if item.scrollAtBottom { requestTranscriptScrollToEnd() }
@@ -5649,6 +5698,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         updateSessionTabs()
         scheduleStateSave()
+    }
+
+    /// Insert one bubble at *index* and shift every per-message side table (same convention as
+    /// withdrawQueuedMessage), so backfilled rows keep attachments/activity/timings aligned.
+    private func insertConversationRow(role: String, text: String, ts: Double, at index: Int, into item: SessionStore) {
+        item.conversation.insert((role, text), at: index)
+        item.messageAttachments = shiftIndicesAdding(item.messageAttachments, from: index)
+        item.messageTimes = shiftIndicesAdding(item.messageTimes, from: index)
+        item.activities = shiftIndicesAdding(item.activities, from: index)
+        item.activityExpanded = shiftIndicesAdding(item.activityExpanded, from: index)
+        item.responseStartedAt = shiftIndicesAdding(item.responseStartedAt, from: index)
+        item.responseDurations = shiftIndicesAdding(item.responseDurations, from: index)
+        if let idx = item.activeAssistantIndex, idx >= index { item.activeAssistantIndex = idx + 1 }
+        item.messageRenderCache.removeAll()
+        item.messageRenderCacheWeights.removeAll()
+        if ts > 0 { item.messageTimes[index] = Date(timeIntervalSince1970: ts) }
+    }
+
+    private func shiftIndicesAdding<T>(_ dict: [Int: T], from idx: Int) -> [Int: T] {
+        var out: [Int: T] = [:]
+        for (key, value) in dict {
+            out[key >= idx ? key + 1 : key] = value
+        }
+        return out
     }
 
     private func switchToSession(_ index: Int) {
@@ -6451,7 +6524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
+            self?.dispatchToMain {
                 guard let self else { return }
                 self.withSession(targetSession) {
                     self.lastProcessActivity = Date()
@@ -6477,7 +6550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return
             }
             guard let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
+            self?.dispatchToMain {
                 guard let self else { return }
                 self.withSession(targetSession) {
                     self.nativeBridgeErrorText += text
@@ -6486,7 +6559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
+            self?.dispatchToMain {
                 guard let self else { return }
                 self.withSession(targetSession) {
                     guard self.nativeBridgeProcess === proc else { return }
@@ -7118,6 +7191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func finishGatewayRun(status: RunState, message: String) {
         guard isRunning, !gatewayRunFinished else { return }
+        let wasExternalAttach = session.externalAttach
+        let finishedTab = session
         gatewayRunFinished = true
         cancelAutoReconnect()
         if !suppressUI { stopWatchdog() }
@@ -7171,6 +7246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateUnreadBadge()
         refreshTabsSoon()
         finishOrNext()
+        if wasExternalAttach {
+            // The attached turn carried no user bubble: reconcile now so the prompt appears.
+            syncSessionTranscript(finishedTab, force: true)
+        }
     }
 
     private func autoReconnectBackoff(_ attempt: Int) -> TimeInterval {
