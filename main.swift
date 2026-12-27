@@ -6858,13 +6858,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return regex
     }
 
-    private let messageTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale.current
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
     private let messageDateTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale.current
@@ -6879,12 +6872,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return formatter
     }()
 
+    /// Bubble header timestamps always carry the date: `MM-dd HH:mm` this year,
+    /// `yyyy-MM-dd HH:mm` for older messages (today used to show `HH:mm` only).
     private func formatMessageTime(_ date: Date) -> String {
         let calendar = Calendar.current
         let now = Date()
-        if calendar.isDate(date, inSameDayAs: now) {
-            return messageTimeFormatter.string(from: date)
-        }
         if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
             return messageDateTimeFormatter.string(from: date)
         }
