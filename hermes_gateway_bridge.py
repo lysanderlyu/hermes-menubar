@@ -386,8 +386,13 @@ async def _drive_turn(client, sid, text, input_id=None, *, reattach=False,
             # ``input_id`` is the admission identity: a retry passes the same id and the gateway
             # replays the existing admission instead of running the turn a second time.
             try:
-                receipt = await client.rpc("prompt.submit", session_id=sid,
-                                           input_id=input_id or uuid.uuid4().hex, text=text)
+                submit_params = {"session_id": sid, "input_id": input_id or uuid.uuid4().hex, "text": text}
+                turn_hint = (os.environ.get("HERMESBAR_TURN_HINT") or "").strip()
+                if turn_hint:
+                    # api_text is what the model sees this turn; the persisted user message stays
+                    # the clean text (keeps history sync free of prompt scaffolding).
+                    submit_params["api_text"] = text + "\n\n" + turn_hint
+                receipt = await client.rpc("prompt.submit", **submit_params)
             except GatewayRPCError as exc:
                 text_err = str(exc).lower()
                 if reattach and ("busy" in text_err or "conflict" in text_err or "inflight" in text_err or "in_flight" in text_err):

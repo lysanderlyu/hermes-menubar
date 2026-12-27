@@ -6196,6 +6196,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         "Context carried over in this HermesBar tab: the tab's topic is \"\(topic)\". Treat that as the conversation's focus unless the user changes the subject: when the user sends a bare greeting or an ambiguous message, continue that topic instead of asking what to work on."
     }
 
+    /// Always-on hint so replies stay clickable, especially in remote tabs where relative
+    /// vault paths are not linkified (see linkifyVaultPaths).
+    private static let absolutePathHint = "When your reply mentions a file on disk, write its absolute path (e.g. /Users/... or /Volumes/...) instead of a relative path, so HermesBar can link it."
+
     private func topicInstructions(for item: SessionStore) -> String? {
         guard let raw = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let title = raw.replacingOccurrences(of: "\n", with: " ")
@@ -6784,6 +6788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             body["instructions"] = ((body["instructions"] as? String).map { $0 + "\n\n" } ?? "") + seed
             targetSession.pendingSeedContext = nil
         }
+        body["instructions"] = ((body["instructions"] as? String).map { $0 + "\n\n" } ?? "") + Self.absolutePathHint
         var newSessionID: String?
         if let sid = sessionID, sid.hasPrefix("hermesbar-") {
             body["session_id"] = sid
@@ -7654,6 +7659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 env["HERMES_EPHEMERAL_SYSTEM_PROMPT"] = topic
             }
         }
+        // The bridge forwards this as prompt.submit `api_text` (model-only, not persisted), so
+        // replies print clickable absolute paths even in remote tabs where relative paths aren't linkified.
+        env["HERMESBAR_TURN_HINT"] = Self.absolutePathHint
         p.environment = env
 
         let outPipe = Pipe()
