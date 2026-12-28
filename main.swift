@@ -994,8 +994,60 @@ final class ClickableTextView: NSTextView {
         drawBubbles(in: visible)
         drawContentBlocks(in: visible)
         drawInlineCodeBackgrounds(in: visible)
+        // AppKit paints a selected paragraph terminator as a band across the whole line
+        // fragment, which reaches past the bubble when a selection spans several paragraphs
+        // (mouseUp only trims the trailing newline). Clip the text/selection pass to the
+        // bubble geometry so the highlight stops at the bubble edge.
+        NSGraphicsContext.saveGraphicsState()
+        if let clipPath = textDrawClipPath(visible: visible) {
+            clipPath.addClip()
+        }
         super.draw(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
         drawCodeCopyButtons()
+    }
+
+    /// Union of bubble rects plus used rects for any text that sits outside a bubble
+    /// (event lines, the empty-state hint), used to clip text drawing and selection fill.
+    private func textDrawClipPath(visible: NSRange?) -> NSBezierPath? {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage,
+              storage.length > 0 else { return nil }
+        let origin = textContainerOrigin
+        let path = NSBezierPath()
+        var bubbleRanges: [NSRange] = []
+        for (index, bubble) in bubbles.enumerated() {
+            if let visible, NSIntersectionRange(bubble.range, visible).length == 0 { continue }
+            guard let rect = cachedBubbleRect(for: bubble, index: index, layoutManager: lm) else { continue }
+            path.appendRoundedRect(rect.insetBy(dx: -1, dy: -1), xRadius: 12, yRadius: 12)
+            bubbleRanges.append(bubble.range)
+        }
+        let full = NSRange(location: 0, length: storage.length)
+        let limit = visible.map { NSIntersectionRange($0, full) } ?? full
+        var cursor = limit.location
+        let limitEnd = NSMaxRange(limit)
+        for r in bubbleRanges.sorted(by: { $0.location < $1.location }) {
+            if r.location > cursor {
+                appendFallbackTextRect(NSRange(location: cursor, length: min(r.location, limitEnd) - cursor),
+                                       to: path, layoutManager: lm, container: tc, origin: origin)
+            }
+            cursor = max(cursor, NSMaxRange(r))
+        }
+        if cursor < limitEnd {
+            appendFallbackTextRect(NSRange(location: cursor, length: limitEnd - cursor),
+                                   to: path, layoutManager: lm, container: tc, origin: origin)
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    private func appendFallbackTextRect(_ range: NSRange, to path: NSBezierPath,
+                                        layoutManager lm: NSLayoutManager,
+                                        container tc: NSTextContainer, origin: NSPoint) {
+        guard range.length > 0 else { return }
+        let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return }
+        let rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+        guard rect.width > 0.1, rect.height > 0.1 else { return }
+        path.appendRect(rect.insetBy(dx: -8, dy: -3).offsetBy(dx: origin.x, dy: origin.y))
     }
 
     // NSAttributedString.backgroundColor paints the whole line fragment for a range that
