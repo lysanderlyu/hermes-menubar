@@ -10000,12 +10000,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 let label = isUser ? "You" : "Hermes"
                 let labelColor: NSColor = isUser ? NSColor.white.withAlphaComponent(0.82) : .secondaryLabelColor
                 let style = NSMutableParagraphStyle()
-                style.alignment = isUser ? .right : .left
+                style.alignment = .left
                 style.lineSpacing = 2
                 style.paragraphSpacing = 4
                 style.lineBreakMode = .byWordWrapping
                 if isUser {
-                    style.headIndent = max(0, usableWidth - maxBubbleWidth - edge)
+                    // Keep the bubble right-anchored (measured to its content width, capped at
+                    // maxBubbleWidth) but lay the text inside it out left-aligned.
+                    let bodyWidth: CGFloat = text.isEmpty ? 0 : ceil((text as NSString)
+                        .boundingRect(with: NSSize(width: maxBubbleWidth, height: .greatestFiniteMagnitude),
+                                      options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                      attributes: [.font: bodyFont]).width) + 4
+                    var headerWidth: CGFloat = 0
+                    let headerProbe = NSMutableAttributedString(string: label, attributes: [.font: labelFont])
+                    if let time = session.messageTimes[index] {
+                        headerProbe.append(NSAttributedString(string: "  ·  " + formatMessageTime(time), attributes: [
+                            .font: NSFont.systemFont(ofSize: max(10, labelFont.pointSize - 1), weight: .regular)
+                        ]))
+                    }
+                    headerWidth = ceil(headerProbe.size().width) + 2
+                    let columnWidth = min(maxBubbleWidth, max(headerWidth, bodyWidth))
+                    let userIndent = max(0, usableWidth - edge - columnWidth)
+                    style.headIndent = userIndent
+                    style.firstLineHeadIndent = userIndent
                     style.tailIndent = -edge
                 } else {
                     style.headIndent = edge
