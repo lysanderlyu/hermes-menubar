@@ -1042,8 +1042,17 @@ final class ClickableTextView: NSTextView {
     private func appendFallbackTextRect(_ range: NSRange, to path: NSBezierPath,
                                         layoutManager lm: NSLayoutManager,
                                         container tc: NSTextContainer, origin: NSPoint) {
-        guard range.length > 0 else { return }
-        let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        // Trim whitespace/newlines from the gap: a bare paragraph terminator's boundingRect
+        // spans the whole container, which would re-open the very spill this clip prevents.
+        guard let storage = textStorage else { return }
+        let ns = storage.string as NSString
+        var lo = range.location
+        var hi = NSMaxRange(range)
+        let ws = CharacterSet.whitespacesAndNewlines
+        while lo < hi, let scalar = UnicodeScalar(ns.character(at: lo)), ws.contains(scalar) { lo += 1 }
+        while hi > lo, let scalar = UnicodeScalar(ns.character(at: hi - 1)), ws.contains(scalar) { hi -= 1 }
+        guard hi > lo else { return }
+        let glyphRange = lm.glyphRange(forCharacterRange: NSRange(location: lo, length: hi - lo), actualCharacterRange: nil)
         guard glyphRange.length > 0 else { return }
         let rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
         guard rect.width > 0.1, rect.height > 0.1 else { return }
