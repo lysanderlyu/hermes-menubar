@@ -3656,6 +3656,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if savedPanelFrame() == nil {
             positionPanel()
         }
+        // Floating only while HermesBar is the active panel; windowDidResignKey drops it back
+        // to normal so other apps' windows cover it again.
+        panel.level = .floating
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         // Accessory apps can fail to activate (e.g. a browser owns the front space); ordering
@@ -3748,6 +3751,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             app.activate(options: [.activateAllWindows])
         } else {
             app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Keep floating while an approval sheet is up; otherwise let it sit at normal level.
+        if activeApprovalAlert == nil, panel.attachedSheet == nil {
+            panel.level = .normal
         }
     }
 
@@ -7597,6 +7607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         } else {
             NSApp.stopModal()
             window.orderOut(nil)
+        }
+        if !panel.isKeyWindow {
+            panel.level = .normal
         }
         closingApproval = false
     }
