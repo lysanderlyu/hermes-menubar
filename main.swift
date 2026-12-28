@@ -2674,8 +2674,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
-        panel.level = .normal
-        panel.collectionBehavior = [.canJoinAllSpaces]
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 420, height: 260)
@@ -3658,6 +3658,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        // Accessory apps can fail to activate (e.g. a browser owns the front space); ordering
+        // front regardless still lifts the floating panel above normal windows.
+        panel.orderFrontRegardless()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if self.inputField.currentEditor() == nil {
