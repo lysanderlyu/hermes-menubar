@@ -1142,33 +1142,41 @@ final class ClickableTextView: NSTextView {
         return rect
     }
 
+    /// Card rect for a content block (activity card, approval/clarify card), matching
+    /// what drawContentBlocks fills. Used both for drawing and for click hit-testing.
+    private func contentBlockCardRect(index: Int, layoutManager lm: NSLayoutManager,
+                                      storage: NSTextStorage) -> NSRect? {
+        guard index >= 0, index < contentBlocks.count else { return nil }
+        let block = contentBlocks[index]
+        let range = block.range
+        guard range.length > 0, range.location >= 0, range.location + range.length <= storage.length else { return nil }
+        if let cached = blockRectCache[index], cached.range == range { return cached.rect }
+        lm.ensureLayout(forCharacterRange: range)
+        let used = usedRect(forCharacterRange: range, layoutManager: lm)
+        guard !used.isNull else { return nil }
+        let origin = textContainerOrigin
+        var rect = used.insetBy(dx: -7, dy: -4)
+        rect.origin.x += origin.x
+        rect.origin.y += origin.y
+        // Stretch horizontally to the enclosing bubble's inner width so the card
+        // lines up with the bubble instead of hugging the longest preview line.
+        if let hostIndex = bubbles.firstIndex(where: { NSLocationInRange(range.location, $0.range) }),
+           let hostRect = cachedBubbleRect(for: bubbles[hostIndex], index: hostIndex, layoutManager: lm) {
+            let inset: CGFloat = 4
+            rect.origin.x = hostRect.minX + inset
+            rect.size.width = max(0, hostRect.width - inset * 2)
+        }
+        blockRectCache[index] = (range, rect)
+        return rect
+    }
+
     private func drawContentBlocks(in visible: NSRange?) {
         guard !contentBlocks.isEmpty, let lm = layoutManager, let storage = textStorage else { return }
-        let origin = textContainerOrigin
         for (index, block) in contentBlocks.enumerated() {
             let range = block.range
             guard range.length > 0, range.location >= 0, range.location + range.length <= storage.length else { continue }
             if let visible, NSIntersectionRange(range, visible).length == 0 { continue }
-            var rect: NSRect
-            if let cached = blockRectCache[index], cached.range == range {
-                rect = cached.rect
-            } else {
-                lm.ensureLayout(forCharacterRange: range)
-                let used = usedRect(forCharacterRange: range, layoutManager: lm)
-                guard !used.isNull else { continue }
-                rect = used.insetBy(dx: -7, dy: -4)
-                rect.origin.x += origin.x
-                rect.origin.y += origin.y
-                // Stretch horizontally to the enclosing bubble's inner width so the card
-                // lines up with the bubble instead of hugging the longest preview line.
-                if let hostIndex = bubbles.firstIndex(where: { NSLocationInRange(range.location, $0.range) }),
-                   let hostRect = cachedBubbleRect(for: bubbles[hostIndex], index: hostIndex, layoutManager: lm) {
-                    let inset: CGFloat = 4
-                    rect.origin.x = hostRect.minX + inset
-                    rect.size.width = max(0, hostRect.width - inset * 2)
-                }
-                blockRectCache[index] = (range, rect)
-            }
+            guard let rect = contentBlockCardRect(index: index, layoutManager: lm, storage: storage) else { continue }
             let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
             if block.isUser {
                 // Opaque neutral card so none of the accent bubble color shows through.
@@ -1228,7 +1236,13 @@ final class ClickableTextView: NSTextView {
                     // A fast second click (clickCount 2) must not toggle the same block back:
                     // expansion/collapse toggles twice and re-renders mid-layout, scrambling bubbles.
                     guard event.clickCount <= 1 else { return }
-                    if let d = delegate as? AppDelegate,
+                    // characterIndex(for:) resolves a click in the empty right margin beyond
+                    // the bubble to the nearest glyph, so require the click to land on the
+                    // content-block card itself before firing its link.
+                    if let blockIndex = contentBlocks.firstIndex(where: { NSLocationInRange(idx, $0.range) }),
+                       let cardRect = contentBlockCardRect(index: blockIndex, layoutManager: lm, storage: storage),
+                       cardRect.contains(point),
+                       let d = delegate as? AppDelegate,
                        d.textView(self, clickedOnLink: link, at: idx) {
                         return
                     }
