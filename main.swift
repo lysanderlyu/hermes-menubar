@@ -10884,8 +10884,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let rawTotal = widths.reduce(0, +)
             let maxTableWidth = contentWidth > 80 ? contentWidth - 4 : rawTotal
             if rawTotal > maxTableWidth && rawTotal > 0 {
-                let scale = maxTableWidth / rawTotal
-                widths = widths.map { max(36, $0 * scale) }
+                // Keep narrow columns at their natural width and share the rest among the
+                // long text columns; a flat proportional scale squeezes short columns
+                // (e.g. "组"/"结果") down to one or two CJK characters per line.
+                var fixed = [Bool](repeating: false, count: colCount)
+                var remaining = maxTableWidth
+                var flexible = colCount
+                var settled = true
+                repeat {
+                    settled = true
+                    let fairShare = remaining / CGFloat(max(1, flexible))
+                    for c in 0..<colCount where !fixed[c] && widths[c] <= fairShare {
+                        fixed[c] = true
+                        remaining -= widths[c]
+                        flexible -= 1
+                        settled = false
+                    }
+                } while !settled && flexible > 0
+                if flexible > 0 {
+                    let flexNatural = (0..<colCount).filter { !fixed[$0] }.reduce(CGFloat(0)) { $0 + widths[$1] }
+                    let share = max(0, remaining) / max(1, flexNatural)
+                    for c in 0..<colCount where !fixed[c] {
+                        widths[c] = max(60, widths[c] * share)
+                    }
+                }
             }
             let table = NSTextTable()
             table.numberOfColumns = colCount
