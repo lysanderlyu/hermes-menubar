@@ -7536,14 +7536,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         alert.messageText = sessions.count > 1
             ? "Approval Required · \(alertTopic.isEmpty ? "Chat \(currentIndex + 1)" : alertTopic)"
             : "Approval Required"
-        var info = ""
-        if !command.isEmpty { info += command }
-        if !description.isEmpty {
-            if !info.isEmpty { info += "\n\n" }
-            info += description
+        // Long commands/scripts go in a scrollable, height-capped text view (see the
+        // accessory view below) so the sheet can never grow past the screen and push
+        // the action buttons out of reach.
+        let screenFrame = (panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let alertWidth = max(420, min(680, min(screenFrame.width - 120, panel.frame.width - 60)))
+        let proseStyle = NSMutableParagraphStyle()
+        proseStyle.lineSpacing = 2
+        proseStyle.lineBreakMode = .byCharWrapping
+        let proseAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.5),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: proseStyle
+        ]
+        let monoAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: proseStyle
+        ]
+        let infoAttr = NSMutableAttributedString()
+        if !command.isEmpty {
+            infoAttr.append(NSAttributedString(string: command, attributes: monoAttrs))
         }
-        if info.isEmpty { info = "Hermes is waiting for approval to run a command." }
-        alert.informativeText = info
+        if !description.isEmpty {
+            if infoAttr.length > 0 {
+                infoAttr.append(NSAttributedString(string: "\n\n", attributes: proseAttrs))
+            }
+            infoAttr.append(NSAttributedString(string: description, attributes: proseAttrs))
+        }
+        if infoAttr.length == 0 {
+            infoAttr.append(NSAttributedString(string: "Hermes is waiting for approval to run a command.",
+                                               attributes: proseAttrs))
+        }
+        let textInset = NSSize(width: 10, height: 8)
+        let measured = infoAttr.boundingRect(
+            with: NSSize(width: max(100, alertWidth - textInset.width * 2 - 4), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let maxTextHeight = max(90, min(340, screenFrame.height * 0.36))
+        let textHeight = min(maxTextHeight, max(44, ceil(measured.height) + textInset.height * 2 + 6))
+        alert.informativeText = ""
         if let appIcon = NSApp.applicationIconImage {
             alert.icon = appIcon
         }
@@ -7568,8 +7601,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             buttonStack.addArrangedSubview(button)
             buttons.append(button)
         }
-        buttonStack.frame = NSRect(x: 0, y: 0, width: 532, height: 28)
-        alert.accessoryView = buttonStack
+        buttonStack.frame = NSRect(x: 0, y: 0, width: alertWidth, height: 28)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 38, width: alertWidth, height: textHeight))
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .bezelBorder
+        scrollView.drawsBackground = true
+        let infoView = NSTextView(frame: NSRect(x: 0, y: 0, width: alertWidth - 2, height: textHeight))
+        infoView.isEditable = false
+        infoView.isSelectable = true
+        infoView.drawsBackground = true
+        infoView.backgroundColor = NSColor.textBackgroundColor
+        infoView.textContainerInset = textInset
+        infoView.isVerticallyResizable = true
+        infoView.isHorizontallyResizable = false
+        infoView.autoresizingMask = [.width]
+        infoView.minSize = NSSize(width: 0, height: textHeight)
+        infoView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        infoView.textContainer?.widthTracksTextView = true
+        infoView.textContainer?.lineFragmentPadding = 0
+        infoView.textStorage?.setAttributedString(infoAttr)
+        scrollView.documentView = infoView
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: alertWidth, height: textHeight + 38))
+        accessory.addSubview(scrollView)
+        accessory.addSubview(buttonStack)
+        alert.accessoryView = accessory
 
         activeApprovalAlert = alert
         activeApprovalButtons = buttons
