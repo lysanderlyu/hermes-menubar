@@ -5101,9 +5101,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     self.logBridgeError("remote fetch ok: \(host) \(remotePath) bytes=\(bytes) cache=\(cacheURL.path)")
                     if let wanted {
                         if wanted.action == "preview" {
-                            if let image = self.loadLocalImage(cacheURL.path) {
-                                self.showImagePreview(image: image, title: wanted.title)
-                                if !self.isRunning { self.statusLabel.stringValue = "Preview from remote [\(host)]: \(wanted.title)" }
+                            if self.loadLocalImage(cacheURL.path) != nil {
+                                NSWorkspace.shared.open(cacheURL)
+                                if !self.isRunning { self.statusLabel.stringValue = "Opened \(wanted.title) from remote [\(host)]" }
                             } else if !self.isRunning {
                                 self.statusLabel.stringValue = "Fetched \(wanted.title) but cannot decode it as an image"
                             }
@@ -11273,6 +11273,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
+    private func openImageInSystemViewer(image: NSImage, title: String) {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return }
+        let dir = mediaDirectoryURL.appendingPathComponent("viewer", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let base = (title as NSString).deletingPathExtension
+        let name = (base.isEmpty ? "image" : base) + ".png"
+        let url = dir.appendingPathComponent(name)
+        guard (try? png.write(to: url, options: .atomic)) != nil else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     private func showImagePreview(image: NSImage, title: String) {
         if let old = imagePreviewPanel { old.close() }
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
@@ -11557,8 +11569,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 // Images preview in-app like local ones; fetch the remote copy first if needed.
                 if isImageFile(path) {
                     logBridgeError("remote click: image \(path) host=\(host) cached=\(FileManager.default.fileExists(atPath: cacheURL.path))")
-                    if let image = loadLocalImage(cacheURL.path) {
-                        showImagePreview(image: image, title: name)
+                    if FileManager.default.fileExists(atPath: cacheURL.path), loadLocalImage(cacheURL.path) != nil {
+                        NSWorkspace.shared.open(cacheURL)
                         return true
                     }
                     remoteMediaWanted[mediaKey] = ("preview", name)
@@ -11582,8 +11594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 _ = resolveMediaPath(path)
                 return true
             }
-            if isImageFile(path), let image = loadLocalImage(path) {
-                showImagePreview(image: image, title: url.lastPathComponent)
+            if isImageFile(path), loadLocalImage(path) != nil {
+                NSWorkspace.shared.open(url)
                 return true
             }
             if FileManager.default.fileExists(atPath: path) {
@@ -11598,7 +11610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             if let image = remoteImageCache.object(forKey: url.absoluteString as NSString) {
-                showImagePreview(image: image, title: url.lastPathComponent)
+                openImageInSystemViewer(image: image, title: url.lastPathComponent)
                 return true
             }
             NSWorkspace.shared.open(url)
