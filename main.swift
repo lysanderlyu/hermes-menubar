@@ -1709,6 +1709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var remoteImageLoading: Set<String> = []
     private var remoteImageFailed: Set<String> = []
     private var imagePreviewPanel: NSPanel?
+    private weak var imagePreviewScrollView: NSScrollView?
     private var pendingDraft = ""
     private var messageRenderCache: [Int: MessageRenderCacheEntry] {
         get { session.messageRenderCache }
@@ -3147,6 +3148,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                let key = event.charactersIgnoringModifiers?.lowercased() {
                 if self.handleTabChord(key) { return nil }
             }
+            // Zoom the floating image preview with Cmd+= / Cmd+- / Cmd+0 (pinch and
+            // double-click also zoom).
+            if let preview = self?.imagePreviewPanel, preview.isKeyWindow,
+               event.modifierFlags.contains(.command),
+               let key = event.charactersIgnoringModifiers?.lowercased() {
+                if key == "+" || key == "=" {
+                    self?.zoomImagePreview(by: 1.25)
+                    return nil
+                } else if key == "-" || key == "_" {
+                    self?.zoomImagePreview(by: 0.8)
+                    return nil
+                } else if key == "0" {
+                    self?.imagePreviewScrollView?.magnification = 1.0
+                    return nil
+                }
+            }
             // A floating preview window owns Esc / Cmd+W while it is visible.
             if let preview = self?.imagePreviewPanel, preview.isKeyWindow,
                event.keyCode == 53 ||
@@ -3154,6 +3171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 event.charactersIgnoringModifiers?.lowercased() == "w") {
                 preview.close()
                 self?.imagePreviewPanel = nil
+                self?.imagePreviewScrollView = nil
                 if let self, self.panel.isVisible { self.panel.makeKeyAndOrderFront(nil) }
                 return nil
             }
@@ -11270,15 +11288,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         preview.title = title
         preview.isFloatingPanel = true
         preview.level = .floating
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.allowsMagnification = true
+        scrollView.minMagnification = 0.25
+        scrollView.maxMagnification = 8
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .windowBackgroundColor
+        scrollView.autoresizingMask = [.width, .height]
         let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         imageView.image = image
         imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.autoresizingMask = [.width, .height]
-        preview.contentView = imageView
+        imageView.isEditable = false
+        let doubleClick = NSClickGestureRecognizer(target: self, action: #selector(toggleImagePreviewZoom(_:)))
+        doubleClick.numberOfClicksRequired = 2
+        imageView.addGestureRecognizer(doubleClick)
+        scrollView.documentView = imageView
+        preview.contentView = scrollView
         preview.center()
+        imagePreviewScrollView = scrollView
         preview.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         imagePreviewPanel = preview
+    }
+
+    @objc private func toggleImagePreviewZoom(_ gesture: NSClickGestureRecognizer) {
+        guard let scrollView = imagePreviewScrollView else { return }
+        let target = scrollView.magnification <= 1.05 ? min(scrollView.maxMagnification, 2.0) : 1.0
+        scrollView.animator().magnification = target
+    }
+
+    private func zoomImagePreview(by factor: CGFloat) {
+        guard let scrollView = imagePreviewScrollView else { return }
+        let target = min(scrollView.maxMagnification,
+                         max(scrollView.minMagnification, scrollView.magnification * factor))
+        scrollView.magnification = target
     }
 
     /// Directories and plain text / source-code files open in Terminal with nvim;
