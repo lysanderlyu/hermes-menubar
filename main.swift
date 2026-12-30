@@ -5099,6 +5099,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     }
                 } else {
                     self.logBridgeError("remote fetch ok: \(host) \(remotePath) bytes=\(bytes) cache=\(cacheURL.path)")
+                    // A freshly fetched file replaced the cached one: drop decoded image
+                    // caches so thumbnails re-render from the new bytes.
+                    self.localImageCache.removeAllObjects()
                     if let wanted {
                         if wanted.action == "preview" {
                             if self.loadLocalImage(cacheURL.path) != nil {
@@ -11566,16 +11569,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 if remoteMediaFailed.contains(mediaKey) {
                     remoteMediaFailed.remove(mediaKey)
                 }
-                // Images preview in-app like local ones; fetch the remote copy first if needed.
+                // Images: always fetch a fresh remote copy before opening. The cache is keyed
+                // by remote path only, so a rewritten same-path file would otherwise keep
+                // opening stale content.
                 if isImageFile(path) {
                     logBridgeError("remote click: image \(path) host=\(host) cached=\(FileManager.default.fileExists(atPath: cacheURL.path))")
-                    if FileManager.default.fileExists(atPath: cacheURL.path), loadLocalImage(cacheURL.path) != nil {
-                        NSWorkspace.shared.open(cacheURL)
-                        return true
-                    }
+                    remoteMediaFailed.remove(mediaKey)
                     remoteMediaWanted[mediaKey] = ("preview", name)
                     if !isRunning { statusLabel.stringValue = "Fetching \(name) from \(host)…" }
-                    _ = resolveMediaPath(path)
+                    fetchRemoteMedia(host: host, remotePath: path, to: cacheURL)
                     return true
                 }
                 // Text/dir links open nvim on the SSH host.
@@ -11583,15 +11585,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     openInTerminalWithNvim(path, host: host)
                     return true
                 }
-                // Other remote binaries (pdf, video, …): pull into the remote media cache, then open.
-                if FileManager.default.fileExists(atPath: cacheURL.path) {
-                    NSWorkspace.shared.open(cacheURL)
-                    return true
-                }
+                // Other remote binaries (pdf, video, …): refresh the cached copy, then open.
                 logBridgeError("remote click: binary \(path) host=\(host)")
+                remoteMediaFailed.remove(mediaKey)
                 remoteMediaWanted[mediaKey] = ("open", name)
                 if !isRunning { statusLabel.stringValue = "Fetching \(name) from \(host)…" }
-                _ = resolveMediaPath(path)
+                fetchRemoteMedia(host: host, remotePath: path, to: cacheURL)
                 return true
             }
             if isImageFile(path), loadLocalImage(path) != nil {
